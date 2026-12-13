@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startService(Intent(this, PlaybackService::class.java))
+        runCatching { startService(Intent(this, PlaybackService::class.java)) }
         handleIncomingIntent(intent)
 
         setContent {

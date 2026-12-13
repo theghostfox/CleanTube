@@ -32,7 +32,13 @@ class CleanTubeApp : Application() {
         super.onCreate()
         storage = StorageRepository(this)
         downloader = AppDownloader { storage.loadAuth().cookieHeader }
-        NewPipe.init(downloader, Localization.fromLocalizationCode("de-DE"), ContentCountry("DE"))
+
+        val localization = Localization.fromLocalizationCode("de-DE")
+        if (localization.isPresent) {
+            NewPipe.init(downloader, localization.get(), ContentCountry("DE"))
+        } else {
+            NewPipe.init(downloader)
+        }
 
         innerTube = InnerTubeClient(downloader.okHttpClient) { storage.loadAuth().cookieHeader }
         youTubeRepo = YouTubeRepository(storage, innerTube)
