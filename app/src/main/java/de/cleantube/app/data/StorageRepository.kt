@@ -30,6 +30,9 @@ class StorageRepository(context: Context) {
     fun loadChannels(): List<String> = loadStringList(KEY_CHANNELS)
     fun saveChannels(channels: List<String>) = saveStringList(KEY_CHANNELS, channels)
 
+    fun loadLocalSubscriptions(): List<String> = loadStringList(KEY_LOCAL_SUBS)
+    fun saveLocalSubscriptions(channels: List<String>) = saveStringList(KEY_LOCAL_SUBS, channels)
+
     fun loadWatchedIds(): List<String> = loadStringList(KEY_WATCHED)
     fun saveWatchedIds(ids: List<String>) {
         val trimmed = if (ids.size > 5000) ids.takeLast(5000) else ids
@@ -115,7 +118,8 @@ class StorageRepository(context: Context) {
             channels = loadChannels(),
             watchedIds = loadWatchedIds(),
             blacklistChannels = loadBlacklistChannels(),
-            blacklistKeywords = loadBlacklistKeywords()
+            blacklistKeywords = loadBlacklistKeywords(),
+            localSubscriptions = loadLocalSubscriptions()
         )
         return json.encodeToString(payload)
     }
@@ -127,6 +131,9 @@ class StorageRepository(context: Context) {
         saveWatchedIds(parsed.watchedIds)
         saveBlacklistChannels(parsed.blacklistChannels)
         saveBlacklistKeywords(parsed.blacklistKeywords)
+        if (parsed.localSubscriptions.isNotEmpty()) {
+            saveLocalSubscriptions(parsed.localSubscriptions)
+        }
         return parsed
     }
 
@@ -142,6 +149,7 @@ class StorageRepository(context: Context) {
     companion object {
         private const val KEY_SETTINGS = "yt_aio_settings_v2"
         private const val KEY_CHANNELS = "yt_aio_infusion_channels_v1"
+        private const val KEY_LOCAL_SUBS = "yt_aio_local_subscriptions_v1"
         private const val KEY_WATCHED = "yt_aio_watched_ids_v1"
         private const val KEY_CACHE = "yt_aio_channel_cache_v2"
         private const val KEY_INFUSION_COLLAPSED = "yt_aio_infusion_collapsed_v1"

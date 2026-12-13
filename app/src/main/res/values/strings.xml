@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">CleanTube</string>
+    <string name="notification_channel_name">Medienwiedergabe</string>
 </resources>

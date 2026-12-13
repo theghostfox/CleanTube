@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -99,8 +101,10 @@ fun SettingsScreen(
             ToggleSetting("Standard-Auflösung erzwingen", "Ziel: ${s.defaultQuality}", s.enableDefaultQuality) {
                 viewModel.updateSettings { cur -> cur.copy(enableDefaultQuality = it) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("highest" to "Max", "hd2160" to "4K", "hd1440" to "1440p", "hd1080" to "1080p", "hd720" to "720p").forEach { (id, lbl) ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(
+                    listOf("highest" to "Max", "hd2160" to "4K", "hd1440" to "1440p", "hd1080" to "1080p", "hd720" to "720p")
+                ) { (id, lbl) ->
                     FilterChip(
                         selected = s.defaultQuality == id,
                         onClick = { viewModel.updateSettings { cur -> cur.copy(defaultQuality = id) } },
@@ -151,6 +155,23 @@ fun SettingsScreen(
             }
             NumberStepRow("Startseiten-Video-Limit", s.homeVideoLimit, min = 5, max = 200, step = 5) { v ->
                 viewModel.updateSettings { cur -> cur.copy(homeVideoLimit = v) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = s.defaultHomeTab == "auto",
+                    onClick = { viewModel.updateSettings { cur -> cur.copy(defaultHomeTab = "auto") } },
+                    label = { Text("Start: Auto") }
+                )
+                FilterChip(
+                    selected = s.defaultHomeTab == "local_subs",
+                    onClick = { viewModel.updateSettings { cur -> cur.copy(defaultHomeTab = "local_subs") } },
+                    label = { Text("Start: Abos") }
+                )
+                FilterChip(
+                    selected = s.defaultHomeTab == "trending",
+                    onClick = { viewModel.updateSettings { cur -> cur.copy(defaultHomeTab = "trending") } },
+                    label = { Text("Start: Trends") }
+                )
             }
             ToggleSetting("Wunsch-Kanäle anzeigen", "Nur ungeschaute Videos ganz oben", s.enableChannelInfusion) {
                 viewModel.updateSettings { cur -> cur.copy(enableChannelInfusion = it) }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
@@ -44,14 +45,18 @@ fun HomeScreen(
     state: CleanTubeUiState,
     viewModel: CleanTubeViewModel
 ) {
-    var channelInput by remember { mutableStateOf("") }
-    var showChannelManager by remember { mutableStateOf(false) }
+    var infusionInput by remember { mutableStateOf("") }
+    var showInfusionManager by remember { mutableStateOf(false) }
+
+    var localSubInput by remember { mutableStateOf("") }
+    var showLocalSubsManager by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Kopfzeile
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -66,7 +71,7 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
                         viewModel.refreshInfusionChannels(forceRefresh = true)
-                        if (state.auth.isLoggedIn) viewModel.refreshLoggedInFeed()
+                        viewModel.refreshHomeFeed(forceRefresh = true)
                     }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren")
                     }
@@ -76,12 +81,13 @@ fun HomeScreen(
                     }) {
                         Icon(Icons.Default.AccountCircle, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (state.auth.isLoggedIn) "Eingeloggt" else "Login (optional)")
+                        Text(if (state.auth.isLoggedIn) "Eingeloggt" else "Login")
                     }
                 }
             }
         }
 
+        // MODUL 6: Wunsch-Kanal-Sektion (kompakt wenn leer, prominent wenn Kanäle gepinnt)
         if (state.settings.enableChannelInfusion) {
             item {
                 Card(
@@ -102,6 +108,7 @@ fun HomeScreen(
                                 )
                                 Text(
                                     text = if (state.infusionLoading) "Lade Kanäle…"
+                                    else if (state.savedChannels.isEmpty()) "Noch keine Wunsch-Kanäle angepinnt"
                                     else "${state.infusionTotalUnwatched} ungeschaut aus ${state.savedChannels.size} Kanälen",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -113,14 +120,16 @@ fun HomeScreen(
                                         Icon(Icons.Default.Undo, contentDescription = "Rückgängig")
                                     }
                                 }
-                                OutlinedButton(onClick = { showChannelManager = !showChannelManager }) {
+                                OutlinedButton(onClick = { showInfusionManager = !showInfusionManager }) {
                                     Text("Kanäle")
                                 }
-                                IconButton(onClick = { viewModel.toggleInfusionCollapsed() }) {
-                                    Icon(
-                                        imageVector = if (state.infusionCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                                        contentDescription = "Ein-/Ausklappen"
-                                    )
+                                if (state.savedChannels.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.toggleInfusionCollapsed() }) {
+                                        Icon(
+                                            imageVector = if (state.infusionCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                                            contentDescription = "Ein-/Ausklappen"
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -130,23 +139,23 @@ fun HomeScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
 
-                        if (!state.infusionCollapsed && (showChannelManager || state.savedChannels.isEmpty())) {
+                        if (showInfusionManager) {
                             Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 OutlinedTextField(
-                                    value = channelInput,
-                                    onValueChange = { channelInput = it },
+                                    value = infusionInput,
+                                    onValueChange = { infusionInput = it },
                                     placeholder = { Text("@Handle, URL oder UC-ID") },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Button(onClick = {
-                                    viewModel.addInfusionChannel(channelInput)
-                                    channelInput = ""
+                                    viewModel.addInfusionChannel(infusionInput)
+                                    infusionInput = ""
                                 }) {
                                     Text("+")
                                 }
@@ -173,7 +182,7 @@ fun HomeScreen(
                 }
             }
 
-            if (!state.infusionCollapsed) {
+            if (!state.infusionCollapsed && state.infusionVideos.isNotEmpty()) {
                 items(state.infusionVideos, key = { "inf_${it.videoId}" }) { video ->
                     VideoCard(
                         video = video,
@@ -186,31 +195,135 @@ fun HomeScreen(
             }
         }
 
-        if (state.auth.isLoggedIn) {
-            item {
+        // Haupt-Feed-Auswahl (Immer aktiv: Trends/Entdecken & Lokale Abos, plus YouTube-Feeds wenn eingeloggt)
+        item {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (state.auth.isLoggedIn) {
+                    item {
+                        FilterChip(
+                            selected = state.homeFeedMode == "yt_home",
+                            onClick = { viewModel.setHomeFeedMode("yt_home") },
+                            label = { Text("YouTube-Startseite") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.homeFeedMode == "yt_subs",
+                            onClick = { viewModel.setHomeFeedMode("yt_subs") },
+                            label = { Text("YouTube-Abos") }
+                        )
+                    }
+                }
+                item {
+                    FilterChip(
+                        selected = state.homeFeedMode == "local_subs",
+                        onClick = { viewModel.setHomeFeedMode("local_subs") },
+                        label = { Text("Lokale Abos (${state.localSubscriptions.size})") }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = state.homeFeedMode == "trending",
+                        onClick = { viewModel.setHomeFeedMode("trending") },
+                        label = { Text("Trends / Entdecken") }
+                    )
+                }
+            }
+
+            // Kategorie-Sub-Chips für Trends / Kiosks (Musik, Gaming, Podcasts, Live, …)
+            if (state.homeFeedMode == "trending" && state.availableKiosks.size > 1) {
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(state.availableKiosks) { (id, label) ->
+                        FilterChip(
+                            selected = state.selectedKioskId == id,
+                            onClick = { viewModel.selectKiosk(id) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
+            // Verwaltung für Lokale Abos (NewPipe-Style)
+            if (state.homeFeedMode == "local_subs") {
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
-                        selected = state.homeFeedMode == "home",
-                        onClick = { viewModel.setHomeFeedMode("home") },
-                        label = { Text("YouTube-Startseite") }
-                    )
-                    FilterChip(
-                        selected = state.homeFeedMode == "subs",
-                        onClick = { viewModel.setHomeFeedMode("subs") },
-                        label = { Text("Abo-Box") }
-                    )
+                    OutlinedButton(onClick = { showLocalSubsManager = !showLocalSubsManager }) {
+                        Text(if (showLocalSubsManager) "Abos schließen" else "Abos verwalten")
+                    }
+                    if (state.savedChannels.isNotEmpty()) {
+                        OutlinedButton(onClick = { viewModel.copyInfusionToLocalSubs() }) {
+                            Text("Wunsch-Kanäle übernehmen")
+                        }
+                    }
                 }
-                if (state.homeFeedLoading) {
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (showLocalSubsManager || state.localSubscriptions.isEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = localSubInput,
+                            onValueChange = { localSubInput = it },
+                            placeholder = { Text("Kanal abonnieren (@Handle, URL, UC-ID)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = {
+                            viewModel.addLocalSubscription(localSubInput)
+                            localSubInput = ""
+                        }) { Text("+") }
+                    }
+                    if (state.localSubscriptions.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            state.localSubscriptions.forEach { sub ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(sub, style = MaterialTheme.typography.bodySmall)
+                                    OutlinedButton(onClick = { viewModel.removeLocalSubscription(sub) }) {
+                                        Text("Deabonnieren")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            items(state.homeFeedVideos, key = { "home_${it.videoId}" }) { video ->
+            if (state.homeFeedLoading) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+
+        if (!state.homeFeedLoading && state.homeFeedVideos.isEmpty()) {
+            item {
+                Text(
+                    text = if (state.homeFeedMode == "local_subs") {
+                        "Noch keine lokalen Abos vorhanden. Füge oben einen Kanal hinzu oder tippe bei einem Video auf „Abonnieren“ – oder wechsle auf „Trends / Entdecken“."
+                    } else {
+                        "Aktuell keine Videos gefunden. Tippe oben rechts auf Aktualisieren."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+        } else {
+            items(state.homeFeedVideos, key = { "home_${state.homeFeedMode}_${it.videoId}" }) { video ->
                 VideoCard(
                     video = video,
                     exactDateEnabled = state.settings.enableExactUploadDate,
@@ -221,26 +334,17 @@ fun HomeScreen(
                     }
                 )
             }
+        }
 
-            if (state.homeLimitReached) {
-                item {
-                    Text(
-                        text = "— Startseiten-Limit erreicht (${state.settings.homeVideoLimit} Videos) —",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp)
-                    )
-                }
-            }
-        } else if (state.savedChannels.isEmpty()) {
+        if (state.homeLimitReached) {
             item {
                 Text(
-                    text = "Tipp: Füge oben deine Wunsch-Kanäle hinzu, nutze die Suche oder verbinde optional deinen YouTube-Account für Startseite & Abo-Box.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "— Startseiten-Limit erreicht (${state.settings.homeVideoLimit} Videos) —",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 16.dp)
                 )
             }
         }

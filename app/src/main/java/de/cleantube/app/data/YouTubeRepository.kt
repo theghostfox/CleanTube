@@ -1,12 +1,14 @@
 package de.cleantube.app.data
 
 import de.cleantube.app.model.AppSettings
+import de.cleantube.app.model.AudioStreamOption
 import de.cleantube.app.model.CachedChannelEntry
 import de.cleantube.app.model.CommentItem
 import de.cleantube.app.model.ResolvedStreamSelection
 import de.cleantube.app.model.SubtitleOption
 import de.cleantube.app.model.VideoCardItem
 import de.cleantube.app.model.VideoDetail
+import de.cleantube.app.model.VideoStreamOption
 import de.cleantube.app.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,6 +36,103 @@ class YouTubeRepository(
         "hd720" to 720,
         "large" to 480
     )
+
+    fun getAvailableKiosks(): List<Pair<String, String>> {
+        val rawIds = runCatching { ServiceList.YouTube.kioskList.availableKiosks.toList() }
+            .getOrDefault(emptyList())
+        // YouTube hat die alte generische "Trending"-Seite 2025 entfernt; Kategorie-Kiosks & Live bleiben aktiv
+        val preferredOrder = listOf(
+            "trending_gaming",
+            "trending_music",
+            "trending_podcasts_episodes",
+            "trending_movies_and_shows",
+            "live",
+            "Trending"
+        )
+        val sorted = rawIds.sortedWith(compareBy { id ->
+            val idx = preferredOrder.indexOfFirst { it.equals(id, ignoreCase = true) }
+            if (idx == -1) 999 else idx
+        })
+        return sorted.map { id -> id to kioskLabel(id) }
+    }
+
+    private fun kioskLabel(id: String): String = when (id.lowercase()) {
+        "trending" -> "Trends"
+        "trending_music" -> "Musik"
+        "trending_gaming" -> "Gaming"
+        "trending_podcasts_episodes" -> "Podcasts"
+        "trending_movies_and_shows" -> "Filme & Serien"
+        "live" -> "Live"
+        else -> id.replace("_", " ").replaceFirstChar { it.uppercase() }
+    }
+
+    suspend fun fetchKioskVideos(
+        requestedKioskId: String?,
+        removeShorts: Boolean
+    ): Pair<String, List<VideoCardItem>> = withContext(Dispatchers.IO) {
+        val kl = ServiceList.YouTube.kioskList
+        val candidates = buildList {
+            if (!requestedKioskId.isNullOrBlank()) add(requestedKioskId)
+            for ((id, _) in getAvailableKiosks()) {
+                if (!contains(id)) add(id)
+            }
+            val defId = runCatching { kl.defaultKioskId }.getOrNull()
+            if (!defId.isNullOrBlank() && !contains(defId)) add(defId)
+        }
+
+        for (kioskId in candidates) {
+            val items = runCatching {
+                val extractor = kl.getExtractorById(kioskId, null)
+                extractor.fetchPage()
+                extractor.initialPage.items
+                    .filterIsInstance<StreamInfoItem>()
+                    .mapIndexedNotNull { idx, item -> mapStreamItem(item, order = idx) }
+                    .filter { !removeShorts || !it.isShort }
+            }.getOrDefault(emptyList())
+
+            if (items.isNotEmpty()) {
+                return@withContext kioskId to items
+            }
+        }
+
+        // Fallback 1: Anonymer InnerTube Home-Browse
+        val browseFallback = runCatching {
+            innerTube.fetchBrowseFeed("FEwhat_to_watch")
+                .filter { !removeShorts || !it.isShort }
+        }.getOrDefault(emptyList())
+        if (browseFallback.isNotEmpty()) {
+            return@withContext (requestedKioskId ?: "discover") to browseFallback
+        }
+
+        // Fallback 2: Aktuelle Videos per Suche
+        val searchFallback = runCatching {
+            searchVideos("Deutschland aktuell", removeShorts)
+        }.getOrDefault(emptyList())
+        (requestedKioskId ?: "discover") to searchFallback
+    }
+
+    suspend fun fetchLocalSubscriptionsFeed(
+        channels: List<String>,
+        forceRefresh: Boolean,
+        cacheMinutes: Int
+    ): List<VideoCardItem> = withContext(Dispatchers.IO) {
+        if (channels.isEmpty()) return@withContext emptyList()
+        val seen = HashSet<String>()
+        val all = mutableListOf<VideoCardItem>()
+        for (ch in channels) {
+            runCatching { fetchChannelVideos(ch, forceRefresh, cacheMinutes) }
+                .onSuccess { (_, vids) ->
+                    for (v in vids) {
+                        if (seen.add(v.videoId)) all.add(v)
+                    }
+                }
+        }
+        all.sortedWith(
+            compareByDescending<VideoCardItem> { it.exactDateIso.orEmpty() }
+                .thenBy { it.ageMinutes }
+                .thenBy { it.orderInChannel }
+        )
+    }
 
     suspend fun fetchChannelVideos(
         channelKey: String,
@@ -114,17 +213,42 @@ class YouTubeRepository(
                 storage.saveDateCache(dc)
             }
 
-            val selection = selectBestStreams(info, settings)
+            val videoOptions = buildVideoOptions(info)
+            val audioOptions = buildAudioOptions(info)
+            val (selection, chosenVideo, chosenAudio) = selectBestStreams(
+                info = info,
+                videoOptions = videoOptions,
+                audioOptions = audioOptions,
+                settings = settings
+            )
+
             val subtitles = info.subtitles
                 .filter { it.isUrl && it.content.isNotBlank() }
-                .map { sub ->
+                .distinctBy { "${it.languageTag.orEmpty()}_${it.isAutoGenerated}" }
+                .mapIndexed { idx, sub ->
+                    val tag = sub.languageTag.orEmpty()
+                    val baseName = sub.displayLanguageName.orEmpty().ifBlank { tag.ifBlank { "Untertitel ${idx + 1}" } }
+                    val label = if (sub.isAutoGenerated) "$baseName (Auto)" else baseName
                     SubtitleOption(
-                        languageTag = sub.languageTag.orEmpty(),
-                        displayName = sub.displayLanguageName.orEmpty().ifBlank { sub.languageTag.orEmpty() },
+                        id = "${tag}_${if (sub.isAutoGenerated) "auto" else "manual"}_$idx",
+                        languageTag = tag,
+                        displayName = label,
                         isAutoGenerated = sub.isAutoGenerated,
                         url = sub.content
                     )
                 }
+                .sortedWith(
+                    compareBy<SubtitleOption> { it.isAutoGenerated }
+                        .thenByDescending {
+                            val l = it.languageTag.lowercase()
+                            when {
+                                l.startsWith("de") -> 2
+                                l.startsWith("en") -> 1
+                                else -> 0
+                            }
+                        }
+                        .thenBy { it.displayName }
+                )
 
             val related = info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
@@ -149,6 +273,10 @@ class YouTubeRepository(
                 thumbnailUrl = info.thumbnails.lastOrNull()?.url
                     ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                 stream = selection,
+                availableVideoStreams = videoOptions,
+                availableAudioStreams = audioOptions,
+                selectedVideoStream = chosenVideo,
+                selectedAudioStream = chosenAudio,
                 subtitles = subtitles,
                 relatedVideos = related
             )
@@ -181,17 +309,108 @@ class YouTubeRepository(
         return fetched
     }
 
-    private fun selectBestStreams(info: StreamInfo, settings: AppSettings): ResolvedStreamSelection {
+    private fun buildVideoOptions(info: StreamInfo): List<VideoStreamOption> {
+        val result = mutableListOf<VideoStreamOption>()
+        val seenKeys = HashSet<String>()
+
+        fun addStreams(streams: List<VideoStream>, isVideoOnly: Boolean) {
+            val sorted = streams
+                .filter { it.isUrl && it.content.isNotBlank() }
+                .sortedWith(
+                    compareByDescending<VideoStream> { parseHeight(it.resolution) }
+                        .thenByDescending { it.fps }
+                        .thenByDescending {
+                            val mime = it.format?.mimeType.orEmpty().lowercase()
+                            when {
+                                mime.contains("mp4") -> 2
+                                mime.contains("webm") -> 1
+                                else -> 0
+                            }
+                        }
+                )
+            for (s in sorted) {
+                val h = parseHeight(s.resolution)
+                val fps = s.fps.coerceAtLeast(0)
+                val key = "${h}_${if (fps >= 50) "60" else "30"}"
+                if (h > 0 && seenKeys.add(key)) {
+                    val fpsSuffix = if (fps >= 50) " ${fps}fps" else ""
+                    result.add(
+                        VideoStreamOption(
+                            id = "${key}_${if (isVideoOnly) "vo" else "mx"}",
+                            label = "${h}p$fpsSuffix",
+                            height = h,
+                            fps = fps,
+                            url = s.content,
+                            isVideoOnly = isVideoOnly
+                        )
+                    )
+                }
+            }
+        }
+
+        addStreams(info.videoOnlyStreams, isVideoOnly = true)
+        addStreams(info.videoStreams, isVideoOnly = false)
+        return result.sortedWith(compareByDescending<VideoStreamOption> { it.height }.thenByDescending { it.fps })
+    }
+
+    private fun buildAudioOptions(info: StreamInfo): List<AudioStreamOption> {
+        val valid = info.audioStreams.filter { it.isUrl && it.content.isNotBlank() }
+        if (valid.isEmpty()) return emptyList()
+
+        val grouped = valid.groupBy { s ->
+            val trackName = s.audioTrackName.orEmpty().trim()
+            val trackId = s.audioTrackId.orEmpty().trim()
+            when {
+                trackName.isNotEmpty() -> trackName
+                trackId.isNotEmpty() -> trackId
+                else -> "default"
+            }
+        }
+
+        return grouped.entries.mapIndexed { idx, (groupKey, streams) ->
+            val best = streams.maxByOrNull { it.averageBitrate }!!
+            val orig = isOriginalAudioTrack(best)
+            val baseLabel = best.audioTrackName.orEmpty().ifBlank {
+                if (orig) "Original" else if (groupKey == "default") "Standard" else groupKey
+            }
+            val label = if (orig && !baseLabel.contains("original", ignoreCase = true)) {
+                "$baseLabel (Original)"
+            } else {
+                baseLabel
+            }
+            AudioStreamOption(
+                id = "${groupKey}_$idx",
+                label = label,
+                bitrate = best.averageBitrate,
+                isOriginal = orig,
+                url = best.content
+            )
+        }.sortedWith(
+            compareByDescending<AudioStreamOption> { it.isOriginal }
+                .thenByDescending { it.bitrate }
+        )
+    }
+
+    private fun selectBestStreams(
+        info: StreamInfo,
+        videoOptions: List<VideoStreamOption>,
+        audioOptions: List<AudioStreamOption>,
+        settings: AppSettings
+    ): Triple<ResolvedStreamSelection, VideoStreamOption?, AudioStreamOption?> {
         val isLive = info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM
         if (isLive && !info.hlsUrl.isNullOrBlank()) {
-            return ResolvedStreamSelection(
-                videoUrl = null,
-                audioUrl = null,
-                hlsUrl = info.hlsUrl,
-                qualityLabel = "Live",
-                audioTrackLabel = "Live-Audio",
-                isOriginalAudio = true,
-                isLive = true
+            return Triple(
+                ResolvedStreamSelection(
+                    videoUrl = null,
+                    audioUrl = null,
+                    hlsUrl = info.hlsUrl,
+                    qualityLabel = "Live",
+                    audioTrackLabel = "Live-Audio",
+                    isOriginalAudio = true,
+                    isLive = true
+                ),
+                null,
+                null
             )
         }
 
@@ -201,69 +420,44 @@ class YouTubeRepository(
             1080
         }
 
-        val audioStream = pickBestAudio(info.audioStreams, settings.enableForceOriginalAudio)
-        val videoOnly = pickBestVideo(info.videoOnlyStreams, targetHeight)
+        val chosenAudio = if (settings.enableForceOriginalAudio) {
+            audioOptions.firstOrNull { it.isOriginal } ?: audioOptions.firstOrNull()
+        } else {
+            audioOptions.maxByOrNull { it.bitrate }
+        }
 
-        if (videoOnly != null && audioStream != null && videoOnly.isUrl && audioStream.isUrl) {
-            val isOrig = isOriginalAudioTrack(audioStream)
-            return ResolvedStreamSelection(
-                videoUrl = videoOnly.content,
-                audioUrl = audioStream.content,
-                hlsUrl = null,
-                qualityLabel = videoOnly.resolution.orEmpty().ifBlank { "${parseHeight(videoOnly.resolution)}p" },
-                audioTrackLabel = audioStream.audioTrackName.orEmpty()
-                    .ifBlank { if (isOrig) "Original" else "Standard" },
-                isOriginalAudio = isOrig,
-                isLive = false
+        val chosenVideo = videoOptions.firstOrNull { it.height <= targetHeight } ?: videoOptions.lastOrNull()
+
+        if (chosenVideo != null) {
+            val useAudio = if (chosenVideo.isVideoOnly) chosenAudio else null
+            return Triple(
+                ResolvedStreamSelection(
+                    videoUrl = chosenVideo.url,
+                    audioUrl = useAudio?.url,
+                    hlsUrl = null,
+                    qualityLabel = chosenVideo.label,
+                    audioTrackLabel = useAudio?.label ?: "Standard",
+                    isOriginalAudio = useAudio?.isOriginal ?: true,
+                    isLive = false
+                ),
+                chosenVideo,
+                useAudio
             )
         }
 
-        val muxed = pickBestVideo(info.videoStreams, targetHeight)
-        if (muxed != null && muxed.isUrl) {
-            return ResolvedStreamSelection(
-                videoUrl = muxed.content,
-                audioUrl = null,
-                hlsUrl = null,
-                qualityLabel = muxed.resolution.orEmpty().ifBlank { "Auto" },
-                audioTrackLabel = "Standard",
-                isOriginalAudio = true,
-                isLive = false
-            )
-        }
-
-        return ResolvedStreamSelection(
-            videoUrl = null,
-            audioUrl = audioStream?.takeIf { it.isUrl }?.content,
-            hlsUrl = info.hlsUrl?.takeIf { it.isNotBlank() },
-            qualityLabel = "Auto",
-            audioTrackLabel = audioStream?.audioTrackName.orEmpty().ifBlank { "Standard" },
-            isOriginalAudio = audioStream?.let(::isOriginalAudioTrack) ?: true,
-            isLive = isLive
+        return Triple(
+            ResolvedStreamSelection(
+                videoUrl = null,
+                audioUrl = chosenAudio?.url,
+                hlsUrl = info.hlsUrl?.takeIf { it.isNotBlank() },
+                qualityLabel = "Auto",
+                audioTrackLabel = chosenAudio?.label ?: "Standard",
+                isOriginalAudio = chosenAudio?.isOriginal ?: true,
+                isLive = isLive
+            ),
+            null,
+            chosenAudio
         )
-    }
-
-    private fun pickBestVideo(streams: List<VideoStream>, maxHeight: Int): VideoStream? {
-        val valid = streams.filter { it.isUrl && it.content.isNotBlank() }
-        if (valid.isEmpty()) return null
-        val sorted = valid.sortedWith(
-            compareByDescending<VideoStream> { parseHeight(it.resolution) }
-                .thenByDescending { it.fps }
-        )
-        return sorted.firstOrNull { parseHeight(it.resolution) <= maxHeight } ?: sorted.last()
-    }
-
-    private fun pickBestAudio(streams: List<AudioStream>, forceOriginal: Boolean): AudioStream? {
-        val valid = streams.filter { it.isUrl && it.content.isNotBlank() }
-        if (valid.isEmpty()) return null
-        if (!forceOriginal) {
-            return valid.maxByOrNull { it.averageBitrate }
-        }
-        val originals = valid.filter(::isOriginalAudioTrack)
-        if (originals.isNotEmpty()) {
-            return originals.maxByOrNull { it.averageBitrate }
-        }
-        val nonDubbed = valid.filter { it.audioTrackType != AudioTrackType.DUBBED }
-        return (nonDubbed.ifEmpty { valid }).maxByOrNull { it.averageBitrate }
     }
 
     private fun isOriginalAudioTrack(stream: AudioStream): Boolean {

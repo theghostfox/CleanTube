@@ -6,14 +6,18 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import de.cleantube.app.CleanTubeApp
 import de.cleantube.app.model.AppSettings
+import de.cleantube.app.model.AudioStreamOption
 import de.cleantube.app.model.AuthState
 import de.cleantube.app.model.CommentItem
 import de.cleantube.app.model.SponsorSegment
+import de.cleantube.app.model.SubtitleOption
 import de.cleantube.app.model.VideoCardItem
 import de.cleantube.app.model.VideoDetail
+import de.cleantube.app.model.VideoStreamOption
 import de.cleantube.app.util.Formatters
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -38,6 +42,7 @@ data class CleanTubeUiState(
     val auth: AuthState = AuthState(),
     val showLoginDialog: Boolean = false,
 
+    // Wunsch-Kanäle (Infusion)
     val savedChannels: List<String> = emptyList(),
     val infusionCollapsed: Boolean = false,
     val infusionLoading: Boolean = false,
@@ -45,29 +50,46 @@ data class CleanTubeUiState(
     val infusionTotalUnwatched: Int = 0,
     val lastDismissedVideo: Pair<String, String>? = null,
 
+    // Lokale Abos (NewPipe-Style) & Trends/Kiosks
+    val localSubscriptions: List<String> = emptyList(),
+    val availableKiosks: List<Pair<String, String>> = emptyList(),
+    val selectedKioskId: String? = null,
+
+    // Haupt-Feed auf Startseite ("trending" | "local_subs" | "yt_home" | "yt_subs")
     val homeFeedLoading: Boolean = false,
-    val homeFeedMode: String = "home", // "home" | "subs"
+    val homeFeedMode: String = "trending",
     val homeFeedVideos: List<VideoCardItem> = emptyList(),
     val homeLimitReached: Boolean = false,
 
+    // Suche
     val searchQuery: String = "",
     val searchLoading: Boolean = false,
     val searchResults: List<VideoCardItem> = emptyList(),
 
+    // Blacklist
     val blacklistChannels: List<String> = emptyList(),
     val blacklistKeywords: List<String> = emptyList(),
 
+    // Watch-Seite & Mini-Player
     val activeVideoId: String? = null,
+    val isWatchExpanded: Boolean = false,
+    val isFullscreen: Boolean = false,
+    val showLandscapeComments: Boolean = true,
     val videoLoading: Boolean = false,
     val videoError: String? = null,
     val videoDetail: VideoDetail? = null,
+    val selectedVideoStream: VideoStreamOption? = null,
+    val selectedAudioStream: AudioStreamOption? = null,
+    val selectedSubtitle: SubtitleOption? = null,
     val rydDislikes: Long? = null,
     val comments: List<CommentItem> = emptyList(),
     val commentsLoading: Boolean = false,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val transcriptBusy: Boolean = false,
 
+    // Live-Player-Status
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1f,
@@ -93,14 +115,31 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
     private var skippedSponsorUuids = HashSet<String>()
     private var autoMarkJob: Job? = null
     private var dateEnrichJob: Job? = null
+    private var homeFeedJob: Job? = null
 
     init {
         reloadLocalState()
-        refreshInfusionChannels(forceRefresh = false)
-        if (_uiState.value.auth.isLoggedIn) {
-            refreshLoggedInFeed()
+        val kiosks = ytRepo.getAvailableKiosks()
+        val initialMode = resolveInitialHomeMode(_uiState.value)
+        _uiState.update {
+            it.copy(
+                availableKiosks = kiosks,
+                selectedKioskId = kiosks.firstOrNull()?.first,
+                homeFeedMode = initialMode
+            )
         }
+        refreshInfusionChannels(forceRefresh = false)
+        refreshHomeFeed(forceRefresh = false)
         startPlayerTicker()
+    }
+
+    private fun resolveInitialHomeMode(st: CleanTubeUiState): String {
+        if (st.auth.isLoggedIn) return "yt_home"
+        return when (st.settings.defaultHomeTab) {
+            "local_subs" -> "local_subs"
+            "trending" -> "trending"
+            else -> if (st.localSubscriptions.isNotEmpty()) "local_subs" else "trending"
+        }
     }
 
     private fun reloadLocalState() {
@@ -109,6 +148,7 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
                 settings = storage.loadSettings(),
                 auth = storage.loadAuth(),
                 savedChannels = storage.loadChannels(),
+                localSubscriptions = storage.loadLocalSubscriptions(),
                 infusionCollapsed = storage.isInfusionCollapsed(),
                 blacklistChannels = storage.loadBlacklistChannels(),
                 blacklistKeywords = storage.loadBlacklistKeywords()
@@ -124,11 +164,13 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val dur = player.duration.coerceAtLeast(0L)
                 val playing = player.isPlaying
+                val buffering = player.playbackState == Player.STATE_BUFFERING
                 val speed = player.playbackParameters.speed
 
                 _uiState.update {
                     it.copy(
                         isPlaying = playing,
+                        isBuffering = buffering,
                         positionMs = pos,
                         durationMs = dur,
                         playbackSpeed = speed
@@ -138,7 +180,7 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
                 if (playing) {
                     checkSponsorBlockAutoSkip(pos / 1000.0)
                 }
-                delay(400)
+                delay(350)
             }
         }
     }
@@ -167,7 +209,7 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectTab(tab: MainTab) {
-        _uiState.update { it.copy(selectedTab = tab, activeVideoId = null) }
+        _uiState.update { it.copy(selectedTab = tab, isWatchExpanded = false, isFullscreen = false) }
     }
 
     fun openLoginDialog(open: Boolean) {
@@ -179,42 +221,68 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 auth = storage.loadAuth(),
-                showLoginDialog = false
+                showLoginDialog = false,
+                homeFeedMode = "yt_home"
             )
         }
         showNotice("YouTube-Login aktiv. Personalisierter Feed wird geladen…")
-        refreshLoggedInFeed()
+        refreshHomeFeed(forceRefresh = true)
     }
 
     fun logout() {
         storage.clearAuth()
-        rawHomeFeed = emptyList()
+        val nextMode = if (_uiState.value.localSubscriptions.isNotEmpty()) "local_subs" else "trending"
         _uiState.update {
             it.copy(
                 auth = AuthState(),
-                homeFeedVideos = emptyList(),
-                homeLimitReached = false
+                homeFeedMode = nextMode
             )
         }
         showNotice("Ausgeloggt – App läuft wieder komplett anonym.")
+        refreshHomeFeed(forceRefresh = false)
     }
 
     fun setHomeFeedMode(mode: String) {
+        if (_uiState.value.homeFeedMode == mode && rawHomeFeed.isNotEmpty()) return
         _uiState.update { it.copy(homeFeedMode = mode) }
-        if (_uiState.value.auth.isLoggedIn) refreshLoggedInFeed()
+        refreshHomeFeed(forceRefresh = false)
     }
 
-    fun refreshLoggedInFeed() {
-        val auth = _uiState.value.auth
-        if (!auth.isLoggedIn) return
-        viewModelScope.launch {
+    fun selectKiosk(kioskId: String) {
+        _uiState.update { it.copy(selectedKioskId = kioskId, homeFeedMode = "trending") }
+        refreshHomeFeed(forceRefresh = true)
+    }
+
+    fun refreshHomeFeed(forceRefresh: Boolean = false) {
+        homeFeedJob?.cancel()
+        homeFeedJob = viewModelScope.launch {
+            val st = _uiState.value
             _uiState.update { it.copy(homeFeedLoading = true) }
-            val browseId = if (_uiState.value.homeFeedMode == "subs") "FEsubscriptions" else "FEwhat_to_watch"
-            val fetched = innerTube.fetchBrowseFeed(browseId)
+            val fetched = when (st.homeFeedMode) {
+                "yt_home" -> if (st.auth.isLoggedIn) innerTube.fetchBrowseFeed("FEwhat_to_watch") else emptyList()
+                "yt_subs" -> if (st.auth.isLoggedIn) innerTube.fetchBrowseFeed("FEsubscriptions") else emptyList()
+                "local_subs" -> ytRepo.fetchLocalSubscriptionsFeed(
+                    channels = st.localSubscriptions,
+                    forceRefresh = forceRefresh,
+                    cacheMinutes = st.settings.infusionCacheMinutes
+                )
+                else -> {
+                    val (usedKiosk, items) = ytRepo.fetchKioskVideos(
+                        requestedKioskId = st.selectedKioskId,
+                        removeShorts = st.settings.enableRemoveShorts
+                    )
+                    if (usedKiosk != st.selectedKioskId && st.availableKiosks.any { it.first == usedKiosk }) {
+                        _uiState.update { it.copy(selectedKioskId = usedKiosk) }
+                    }
+                    items
+                }
+            }
             rawHomeFeed = fetched
             _uiState.update { it.copy(homeFeedLoading = false) }
             recomputeHomeFeedView()
-            enrichCardExactDates(_uiState.value.homeFeedVideos)
+            if (st.homeFeedMode == "yt_home" || st.homeFeedMode == "yt_subs") {
+                enrichCardExactDates(_uiState.value.homeFeedVideos)
+            }
         }
     }
 
@@ -267,6 +335,57 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // --- Lokale Abos (NewPipe-Style) ---
+    fun addLocalSubscription(rawInput: String) {
+        val key = Formatters.normalizeChannelInput(rawInput)
+        if (key == null) {
+            showNotice("Ungültige Eingabe. Bitte @Handle, Kanal-URL oder UC-ID eingeben.")
+            return
+        }
+        val current = storage.loadLocalSubscriptions()
+        if (current.any { it.equals(key, ignoreCase = true) }) {
+            showNotice("\"$key\" ist bereits abonniert.")
+            return
+        }
+        val next = current + key
+        storage.saveLocalSubscriptions(next)
+        _uiState.update { it.copy(localSubscriptions = next) }
+        showNotice("$key lokal abonniert.")
+        if (_uiState.value.homeFeedMode == "local_subs") {
+            refreshHomeFeed(forceRefresh = false)
+        }
+    }
+
+    fun removeLocalSubscription(key: String) {
+        val next = storage.loadLocalSubscriptions().filterNot { it.equals(key, ignoreCase = true) }
+        storage.saveLocalSubscriptions(next)
+        _uiState.update { it.copy(localSubscriptions = next) }
+        showNotice("$key aus lokalen Abos entfernt.")
+        if (_uiState.value.homeFeedMode == "local_subs") {
+            refreshHomeFeed(forceRefresh = false)
+        }
+    }
+
+    fun toggleLocalSubscription(channelKey: String) {
+        if (channelKey.isBlank()) return
+        val exists = _uiState.value.localSubscriptions.any { it.equals(channelKey, ignoreCase = true) }
+        if (exists) removeLocalSubscription(channelKey) else addLocalSubscription(channelKey)
+    }
+
+    fun copyInfusionToLocalSubs() {
+        val infusion = storage.loadChannels()
+        if (infusion.isEmpty()) return
+        val current = storage.loadLocalSubscriptions()
+        val merged = (current + infusion).distinctBy { it.lowercase() }
+        storage.saveLocalSubscriptions(merged)
+        _uiState.update { it.copy(localSubscriptions = merged) }
+        showNotice("${merged.size} Kanäle in lokalen Abos.")
+        if (_uiState.value.homeFeedMode == "local_subs") {
+            refreshHomeFeed(forceRefresh = false)
+        }
+    }
+
+    // --- Wunsch-Kanäle (Infusion) ---
     fun refreshInfusionChannels(forceRefresh: Boolean) {
         val channels = storage.loadChannels()
         if (channels.isEmpty()) {
@@ -420,14 +539,25 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openVideo(videoId: String) {
+        // Falls exakt dieses Video schon im Mini-Player läuft -> einfach wieder aufklappen
+        if (_uiState.value.activeVideoId == videoId && _uiState.value.videoDetail != null) {
+            _uiState.update { it.copy(isWatchExpanded = true) }
+            return
+        }
+
         skippedSponsorUuids.clear()
         autoMarkJob?.cancel()
         _uiState.update {
             it.copy(
                 activeVideoId = videoId,
+                isWatchExpanded = true,
+                isFullscreen = false,
                 videoLoading = true,
                 videoError = null,
                 videoDetail = null,
+                selectedVideoStream = null,
+                selectedAudioStream = null,
+                selectedSubtitle = null,
                 rydDislikes = null,
                 comments = emptyList(),
                 sponsorSegments = emptyList()
@@ -447,12 +577,21 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                     val cleanDetail = detail.copy(relatedVideos = filteredRelated)
-                    _uiState.update { it.copy(videoLoading = false, videoDetail = cleanDetail) }
-                    app.playerController.loadAndPlay(cleanDetail)
-
-                    if (settings.enableForceOriginalAudio && cleanDetail.stream.isOriginalAudio) {
-                        showNotice("Original-Audio aktiv: ${cleanDetail.stream.audioTrackLabel} (${cleanDetail.stream.qualityLabel})")
+                    _uiState.update {
+                        it.copy(
+                            videoLoading = false,
+                            videoDetail = cleanDetail,
+                            selectedVideoStream = cleanDetail.selectedVideoStream,
+                            selectedAudioStream = cleanDetail.selectedAudioStream,
+                            selectedSubtitle = null
+                        )
                     }
+                    app.playerController.loadAndPlay(
+                        detail = cleanDetail,
+                        videoOption = cleanDetail.selectedVideoStream,
+                        audioOption = cleanDetail.selectedAudioStream,
+                        subtitleOption = null
+                    )
 
                     if (settings.enableChannelInfusion && settings.infusionAutoMarkSeconds > 0) {
                         autoMarkJob = viewModelScope.launch {
@@ -502,9 +641,117 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun closeWatchScreen() {
+    // --- Video-Einstellungen live umschalten (Position bleibt erhalten!) ---
+    fun selectVideoStream(option: VideoStreamOption) {
+        val st = _uiState.value
+        val detail = st.videoDetail ?: return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        _uiState.update { it.copy(selectedVideoStream = option) }
+        app.playerController.loadAndPlay(
+            detail = detail,
+            videoOption = option,
+            audioOption = st.selectedAudioStream,
+            subtitleOption = st.selectedSubtitle,
+            startPositionMs = pos,
+            autoPlay = wasPlaying
+        )
+        showNotice("Qualität: ${option.label}")
+    }
+
+    fun selectAudioStream(option: AudioStreamOption) {
+        val st = _uiState.value
+        val detail = st.videoDetail ?: return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        _uiState.update { it.copy(selectedAudioStream = option) }
+        app.playerController.loadAndPlay(
+            detail = detail,
+            videoOption = st.selectedVideoStream,
+            audioOption = option,
+            subtitleOption = st.selectedSubtitle,
+            startPositionMs = pos,
+            autoPlay = wasPlaying
+        )
+        showNotice("Audiospur: ${option.label}")
+    }
+
+    fun selectSubtitle(option: SubtitleOption?) {
+        val st = _uiState.value
+        val detail = st.videoDetail ?: return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        _uiState.update { it.copy(selectedSubtitle = option) }
+        app.playerController.loadAndPlay(
+            detail = detail,
+            videoOption = st.selectedVideoStream,
+            audioOption = st.selectedAudioStream,
+            subtitleOption = option,
+            startPositionMs = pos,
+            autoPlay = wasPlaying
+        )
+        showNotice(option?.let { "Untertitel: ${it.displayName}" } ?: "Untertitel aus")
+    }
+
+    fun toggleSubtitlesQuick() {
+        val st = _uiState.value
+        val detail = st.videoDetail ?: return
+        if (detail.subtitles.isEmpty()) {
+            showNotice("Keine Untertitel für dieses Video verfügbar.")
+            return
+        }
+        if (st.selectedSubtitle != null) {
+            selectSubtitle(null)
+        } else {
+            val best = transcriptFormatter.pickBestSubtitle(detail.subtitles) ?: detail.subtitles.first()
+            selectSubtitle(best)
+        }
+    }
+
+    fun toggleFullscreen() {
+        _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
+    }
+
+    fun setFullscreen(fullscreen: Boolean) {
+        _uiState.update { it.copy(isFullscreen = fullscreen) }
+    }
+
+    fun toggleLandscapeComments() {
+        _uiState.update { it.copy(showLandscapeComments = !it.showLandscapeComments) }
+    }
+
+    fun minimizeWatchScreen() {
+        _uiState.update { it.copy(isWatchExpanded = false, isFullscreen = false) }
+    }
+
+    fun expandWatchScreen() {
+        if (_uiState.value.activeVideoId != null) {
+            _uiState.update { it.copy(isWatchExpanded = true) }
+        }
+    }
+
+    fun stopAndClosePlayer() {
         autoMarkJob?.cancel()
-        _uiState.update { it.copy(activeVideoId = null) }
+        app.playerController.stopPlayback()
+        _uiState.update {
+            it.copy(
+                activeVideoId = null,
+                isWatchExpanded = false,
+                isFullscreen = false,
+                videoDetail = null,
+                isPlaying = false
+            )
+        }
+    }
+
+    fun togglePlayPause() {
+        if (player.isPlaying) player.pause() else player.play()
+    }
+
+    fun seekByMs(deltaMs: Long) {
+        val dur = player.duration.coerceAtLeast(0L)
+        val target = (player.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
+        player.seekTo(target)
     }
 
     fun handleExternalYouTubeUrl(url: String) {
@@ -514,7 +761,7 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
 
         if (isShortLink && settings.enableRemoveShorts) {
             if (settings.shortsRedirectMode == "home") {
-                _uiState.update { it.copy(selectedTab = MainTab.HOME, activeVideoId = null) }
+                _uiState.update { it.copy(selectedTab = MainTab.HOME, isWatchExpanded = false) }
                 showNotice("Shorts-Link blockiert → Startseite geöffnet.")
                 return
             }
@@ -604,6 +851,7 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
             .onSuccess {
                 reloadLocalState()
                 refreshInfusionChannels(forceRefresh = true)
+                refreshHomeFeed(forceRefresh = true)
                 showNotice("Backup erfolgreich importiert!")
             }
             .onFailure {
