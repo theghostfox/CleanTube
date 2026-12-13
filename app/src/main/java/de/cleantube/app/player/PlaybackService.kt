@@ -15,12 +15,9 @@ import de.cleantube.app.R
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
 
-    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
-        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
-            .setChannelNameResourceId(R.string.notification_channel_name)
-            .build()
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this).build()
         notificationProvider.setSmallIcon(R.drawable.ic_stat_cleantube)
         setMediaNotificationProvider(notificationProvider)
 
