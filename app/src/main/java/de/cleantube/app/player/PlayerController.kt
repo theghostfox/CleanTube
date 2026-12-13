@@ -1,8 +1,11 @@
 package de.cleantube.app.player
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -43,7 +46,15 @@ class PlayerController(
             true
         )
         .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .apply {
+            val hasWakeLock = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.WAKE_LOCK
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasWakeLock) {
+                setWakeMode(C.WAKE_MODE_LOCAL)
+            }
+        }
         .build()
 
     fun loadAndPlay(
@@ -54,12 +65,14 @@ class PlayerController(
         startPositionMs: Long = 0L,
         autoPlay: Boolean = true
     ) {
-        val metadata = MediaMetadata.Builder()
+        val metadataBuilder = MediaMetadata.Builder()
             .setTitle(detail.title)
             .setDisplayTitle(detail.title)
             .setArtist(detail.channelName)
-            .setArtworkUri(Uri.parse(detail.thumbnailUrl))
-            .build()
+        if (detail.thumbnailUrl.isNotBlank()) {
+            metadataBuilder.setArtworkUri(Uri.parse(detail.thumbnailUrl))
+        }
+        val metadata = metadataBuilder.build()
 
         val subtitleLang = subtitleOption?.languageTag?.ifBlank { "und" }
         val subtitleConfigs = if (subtitleOption != null) {

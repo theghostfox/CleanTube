@@ -49,8 +49,10 @@ fun SettingsScreen(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
+                }
             }
         }
     }
@@ -59,7 +61,9 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
             if (raw != null) viewModel.importBackupJson(raw)
         }
     }
