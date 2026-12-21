@@ -1,8 +1,10 @@
 package de.cleantube.app.util
 
 import java.text.NumberFormat
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -21,15 +23,16 @@ object Formatters {
         return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
     }
 
-    fun formatCompactCount(count: Long): String {
-        if (count < 0) return ""
-        return when {
-            count >= 1_000_000_000L -> String.format(deLocale, "%.1f Mrd.", count / 1_000_000_000.0)
-            count >= 1_000_000L -> String.format(deLocale, "%.1f Mio.", count / 1_000_000.0)
-            count >= 1_000L -> String.format(deLocale, "%.1f Tsd.", count / 1_000.0)
-            else -> exactFmt.format(count)
-        }
+    /** Bis zur Million ausgeschrieben („214.000“), darüber gekürzt („1,2 Mio.“). */
+    fun formatCompactCount(count: Long): String = when {
+        count < 0 -> ""
+        count >= 1_000_000_000L -> shorten(count, 1_000_000_000.0, "Mrd.")
+        count >= 1_000_000L -> shorten(count, 1_000_000.0, "Mio.")
+        else -> exactFmt.format(count)
     }
+
+    private fun shorten(count: Long, unit: Double, name: String): String =
+        String.format(deLocale, "%.1f", count / unit).removeSuffix(",0") + " " + name
 
     fun formatExactNumber(count: Long): String = exactFmt.format(count)
 
@@ -41,6 +44,27 @@ object Formatters {
     fun formatIsoLong(iso: String?): String? {
         if (iso.isNullOrBlank()) return null
         return runCatching { LocalDate.parse(iso.take(10)).format(longDateFmt) }.getOrNull()
+    }
+
+    fun subscribers(count: Long): String = if (count < 0) "" else "${formatCompactCount(count)} Abonnenten"
+
+    /** „Heute“, „Gestern“ oder das Datum – für die Gruppen im Verlauf. */
+    fun dayLabel(epochMs: Long, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): String {
+        val day = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
+        return when (day) {
+            today -> "Heute"
+            today.minusDays(1) -> "Gestern"
+            else -> day.format(longDateFmt)
+        }
+    }
+
+    fun formatSpeed(speed: Float): String =
+        String.format(deLocale, "%.2f", speed).trimEnd('0').trimEnd(',') + "×"
+
+    /** Nur die Uhrzeit, zu der das Video beim aktuellen Tempo endet. */
+    fun endClock(remainingMs: Long, playbackSpeed: Float): String {
+        val sec = (remainingMs.coerceAtLeast(0L) / 1000.0 / playbackSpeed.coerceAtLeast(0.25f)).toLong()
+        return "Ende ${LocalTime.now().plusSeconds(sec).format(clockFmt)} Uhr"
     }
 
     fun formatRemainingWithEndClock(remainingMs: Long, playbackSpeed: Float): String {
@@ -116,6 +140,30 @@ object Formatters {
             unit.startsWith("jahr") || unit.startsWith("year") -> n * 60L * 24L * 365L
             else -> Long.MAX_VALUE
         }
+    }
+
+    /** „19.12.2026“ oder „Live übertragen am 19.12.2026“ → „2026-12-19“ */
+    fun germanDateToIso(text: String): String? {
+        val (d, m, y) = Regex("(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})").find(text)?.destructured ?: return null
+        return "$y-${m.padStart(2, '0')}-${d.padStart(2, '0')}"
+    }
+
+    /** NewPipe liefert Altersangaben auf Englisch: „Streamed 3 weeks ago“ → „vor 3 Wochen“. */
+    fun relativeAgeGerman(text: String): String {
+        val m = Regex("(\\d+)\\s*(second|minute|hour|day|week|month|year)s?\\s+ago", RegexOption.IGNORE_CASE)
+            .find(text) ?: return text
+        val n = m.groupValues[1]
+        val one = n == "1"
+        val unit = when (m.groupValues[2].lowercase(Locale.ROOT)) {
+            "second" -> if (one) "Sekunde" else "Sekunden"
+            "minute" -> if (one) "Minute" else "Minuten"
+            "hour" -> if (one) "Stunde" else "Stunden"
+            "day" -> if (one) "Tag" else "Tagen"
+            "week" -> if (one) "Woche" else "Wochen"
+            "month" -> if (one) "Monat" else "Monaten"
+            else -> if (one) "Jahr" else "Jahren"
+        }
+        return "vor $n $unit"
     }
 
     fun sbCategoryLabel(category: String): String = when (category) {

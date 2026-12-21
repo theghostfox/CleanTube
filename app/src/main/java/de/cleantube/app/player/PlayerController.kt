@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -23,7 +25,15 @@ import de.cleantube.app.model.AudioStreamOption
 import de.cleantube.app.model.SubtitleOption
 import de.cleantube.app.model.VideoDetail
 import de.cleantube.app.model.VideoStreamOption
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
+
+sealed interface SleepTimer {
+    data class After(val minutes: Int, val endsAtElapsedMs: Long) : SleepTimer
+    data object EndOfVideo : SleepTimer
+}
 
 @OptIn(UnstableApi::class)
 class PlayerController(
@@ -52,7 +62,7 @@ class PlayerController(
                 Manifest.permission.WAKE_LOCK
             ) == PackageManager.PERMISSION_GRANTED
             if (hasWakeLock) {
-                setWakeMode(C.WAKE_MODE_LOCAL)
+                setWakeMode(C.WAKE_MODE_NETWORK)
             }
         }
         .build()
@@ -63,7 +73,8 @@ class PlayerController(
         audioOption: AudioStreamOption? = detail.selectedAudioStream,
         subtitleOption: SubtitleOption? = null,
         startPositionMs: Long = 0L,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        audioOnly: Boolean = false
     ) {
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(detail.title)
@@ -93,8 +104,16 @@ class PlayerController(
             .setDataSourceFactory(dataSourceFactory)
         val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
 
-        val videoUrl = videoOption?.url ?: detail.stream.videoUrl
-        val audioUrl = if (videoOption != null) {
+        // Nur-Audio lädt ausschließlich die Tonspur; gibt es keine eigene, wird die Bildspur unten abgeschaltet
+        val soundOnlyUrl = if (audioOnly && detail.stream.hlsUrl.isNullOrBlank()) {
+            (audioOption ?: detail.availableAudioStreams.firstOrNull())?.url ?: detail.stream.audioUrl
+        } else {
+            null
+        }
+        val videoUrl = if (soundOnlyUrl != null) null else videoOption?.url ?: detail.stream.videoUrl
+        val audioUrl = if (soundOnlyUrl != null) {
+            soundOnlyUrl
+        } else if (videoOption != null) {
             if (videoOption.isVideoOnly) (audioOption?.url ?: detail.stream.audioUrl) else null
         } else {
             audioOption?.url ?: detail.stream.audioUrl
@@ -146,6 +165,7 @@ class PlayerController(
         val trackParamsBuilder = exoPlayer.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitleOption == null)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
         if (subtitleOption != null) {
             trackParamsBuilder
                 .setPreferredTextLanguage(subtitleLang)
@@ -158,6 +178,23 @@ class PlayerController(
 
         exoPlayer.prepare()
         exoPlayer.playWhenReady = autoPlay
+    }
+
+    // --- Sleep-Timer: liegt hier statt in der Oberfläche, damit er auch im Hintergrund zuverlässig greift ---
+    private val handler = Handler(Looper.getMainLooper())
+    private val sleepAction = Runnable {
+        exoPlayer.pause()
+        _sleepTimer.value = null
+    }
+    private val _sleepTimer = MutableStateFlow<SleepTimer?>(null)
+    val sleepTimer: StateFlow<SleepTimer?> = _sleepTimer.asStateFlow()
+
+    fun setSleepTimer(timer: SleepTimer?) {
+        handler.removeCallbacks(sleepAction)
+        _sleepTimer.value = timer
+        if (timer is SleepTimer.After) {
+            handler.postDelayed(sleepAction, timer.minutes * 60_000L)
+        }
     }
 
     fun setSpeed(speed: Float) {

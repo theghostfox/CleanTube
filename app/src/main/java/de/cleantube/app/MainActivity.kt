@@ -14,14 +14,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -31,7 +30,11 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import de.cleantube.app.player.PlaybackService
 import de.cleantube.app.ui.CleanTubeRoot
+import de.cleantube.app.ui.CleanTubeTheme
 import de.cleantube.app.ui.CleanTubeViewModel
+import de.cleantube.app.ui.LocalExactDates
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     private val viewModel: CleanTubeViewModel by viewModels()
@@ -46,34 +49,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
         connectMediaSessionService()
-        handleIncomingIntent(intent)
+        // Nach einem Neuaufbau nicht erneut den Link öffnen, mit dem die App einmal gestartet wurde
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
-            val uiState by viewModel.uiState.collectAsState()
+            val watchState by viewModel.watch.state.collectAsState()
+            val isPlaying by remember { viewModel.watch.playback.map { it.isPlaying }.distinctUntilChanged() }
+                .collectAsState(false)
 
-            LaunchedEffect(uiState.isFullscreen, isInPipMode) {
-                applyFullscreenMode(uiState.isFullscreen && !isInPipMode)
+            LaunchedEffect(watchState.fullscreen, isInPipMode) {
+                applyFullscreenMode(watchState.fullscreen && !isInPipMode)
+            }
+            // Bei „Nur Audio“ gibt es kein Bild, das in ein schwebendes Fenster gehört
+            LaunchedEffect(watchState.videoId, isPlaying, watchState.audioOnly) {
+                updateAutoPipParams(watchState.videoId != null && isPlaying && !watchState.audioOnly)
             }
 
-            LaunchedEffect(uiState.activeVideoId, uiState.isPlaying, uiState.isWatchExpanded) {
-                updateAutoPipParams(
-                    shouldAutoEnter = uiState.activeVideoId != null && uiState.isPlaying
-                )
-            }
-
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF3EA6FF),
-                    background = Color(0xFF0F0F0F),
-                    surface = Color(0xFF181818),
-                    surfaceVariant = Color(0xFF242424)
-                )
-            ) {
-                CleanTubeRoot(
-                    viewModel = viewModel,
-                    isInPipMode = isInPipMode,
-                    onEnterPip = { enterPipIfPossible() }
-                )
+            CleanTubeTheme {
+                CompositionLocalProvider(LocalExactDates provides viewModel.exactDates) {
+                    CleanTubeRoot(viewModel = viewModel, isInPipMode = isInPipMode, onEnterPip = { enterPipIfPossible() })
+                }
             }
         }
     }
@@ -83,6 +78,11 @@ class MainActivity : ComponentActivity() {
         if (controllerFuture == null) {
             connectMediaSessionService()
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.watch.saveProgress()
     }
 
     override fun onDestroy() {
@@ -102,15 +102,14 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
-        if (!isInPictureInPictureMode && viewModel.uiState.value.activeVideoId != null) {
-            viewModel.expandWatchScreen()
-        }
+        if (!isInPictureInPictureMode) viewModel.watch.expand()
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            if (viewModel.uiState.value.activeVideoId != null && viewModel.player.isPlaying) {
+            val watch = viewModel.watch
+            if (watch.state.value.let { it.videoId != null && !it.audioOnly } && watch.player.isPlaying) {
                 enterPipIfPossible()
             }
         }

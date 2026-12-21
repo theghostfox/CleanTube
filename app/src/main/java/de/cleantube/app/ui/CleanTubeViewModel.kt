@@ -1,149 +1,81 @@
 package de.cleantube.app.ui
 
 import android.app.Application
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import de.cleantube.app.CleanTubeApp
+import de.cleantube.app.data.Infusion
+import de.cleantube.app.data.YouTubeRepository
+import de.cleantube.app.data.addToPlaylist
+import de.cleantube.app.data.addToWatchLater
+import de.cleantube.app.data.createPlaylist
+import de.cleantube.app.data.deletePlaylist
+import de.cleantube.app.data.forgetSearch
+import de.cleantube.app.data.isInWatchLater
+import de.cleantube.app.data.rememberSearch
+import de.cleantube.app.data.removeFromHistory
+import de.cleantube.app.data.removeFromPlaylist
+import de.cleantube.app.data.removeFromWatchLater
+import de.cleantube.app.data.renamePlaylist
 import de.cleantube.app.model.AppSettings
-import de.cleantube.app.model.AudioStreamOption
 import de.cleantube.app.model.AuthState
-import de.cleantube.app.model.CommentItem
-import de.cleantube.app.model.SponsorSegment
-import de.cleantube.app.model.SubtitleOption
+import de.cleantube.app.model.ChannelHeader
+import de.cleantube.app.model.LibraryData
 import de.cleantube.app.model.VideoCardItem
-import de.cleantube.app.model.VideoDetail
-import de.cleantube.app.model.VideoStreamOption
+import de.cleantube.app.util.ErrorMessages
 import de.cleantube.app.util.Formatters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-
-enum class MainTab { HOME, SEARCH, SETTINGS }
-
-data class SnackbarNotice(
-    val message: String,
-    val actionLabel: String? = null,
-    val onAction: (() -> Unit)? = null
-)
-
-data class CleanTubeUiState(
-    val selectedTab: MainTab = MainTab.HOME,
-    val settings: AppSettings = AppSettings(),
-    val auth: AuthState = AuthState(),
-    val showLoginDialog: Boolean = false,
-
-    // Wunsch-Kanäle (Infusion)
-    val savedChannels: List<String> = emptyList(),
-    val infusionCollapsed: Boolean = false,
-    val infusionLoading: Boolean = false,
-    val infusionVideos: List<VideoCardItem> = emptyList(),
-    val infusionTotalUnwatched: Int = 0,
-    val lastDismissedVideo: Pair<String, String>? = null,
-
-    // Lokale Abos (NewPipe-Style) & Trends/Kiosks
-    val localSubscriptions: List<String> = emptyList(),
-    val availableKiosks: List<Pair<String, String>> = emptyList(),
-    val selectedKioskId: String? = null,
-
-    // Haupt-Feed auf Startseite ("trending" | "local_subs" | "yt_home" | "yt_subs")
-    val homeFeedLoading: Boolean = false,
-    val homeFeedMode: String = "trending",
-    val homeFeedVideos: List<VideoCardItem> = emptyList(),
-    val homeLimitReached: Boolean = false,
-
-    // Suche
-    val searchQuery: String = "",
-    val searchLoading: Boolean = false,
-    val searchResults: List<VideoCardItem> = emptyList(),
-
-    // Blacklist
-    val blacklistChannels: List<String> = emptyList(),
-    val blacklistKeywords: List<String> = emptyList(),
-
-    // Watch-Seite & Mini-Player
-    val activeVideoId: String? = null,
-    val isWatchExpanded: Boolean = false,
-    val isFullscreen: Boolean = false,
-    val showLandscapeComments: Boolean = true,
-    val videoLoading: Boolean = false,
-    val videoError: String? = null,
-    val videoDetail: VideoDetail? = null,
-    val selectedVideoStream: VideoStreamOption? = null,
-    val selectedAudioStream: AudioStreamOption? = null,
-    val selectedSubtitle: SubtitleOption? = null,
-    val rydDislikes: Long? = null,
-    val comments: List<CommentItem> = emptyList(),
-    val commentsLoading: Boolean = false,
-    val sponsorSegments: List<SponsorSegment> = emptyList(),
-    val transcriptBusy: Boolean = false,
-
-    // Live-Player-Status
-    val isPlaying: Boolean = false,
-    val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
-    val playbackSpeed: Float = 1f,
-
-    val snackbar: SnackbarNotice? = null
-)
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
+import java.util.UUID
 
 class CleanTubeViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as CleanTubeApp
     private val storage = app.storage
-    private val ytRepo = app.youTubeRepo
-    private val innerTube = app.innerTube
-    private val externalApis = app.externalApis
-    private val transcriptFormatter = app.transcriptFormatter
+    private val youTube = app.youTubeRepo
+    private val libraryRepo = app.library
 
-    val player: ExoPlayer get() = app.playerController.exoPlayer
+    val watch: WatchController = app.watch
+    val library: StateFlow<LibraryData> = libraryRepo.data
 
-    private val _uiState = MutableStateFlow(CleanTubeUiState())
-    val uiState: StateFlow<CleanTubeUiState> = _uiState.asStateFlow()
+    internal val mutableState = MutableStateFlow(CleanTubeUiState())
+    val uiState: StateFlow<CleanTubeUiState> = mutableState.asStateFlow()
+    private val state get() = mutableState.value
 
-    private var infusionPool: List<VideoCardItem> = emptyList()
-    private var rawHomeFeed: List<VideoCardItem> = emptyList()
-    private var skippedSponsorUuids = HashSet<String>()
-    private var autoMarkJob: Job? = null
-    private var dateEnrichJob: Job? = null
-    private var homeFeedJob: Job? = null
+    /** Ungefilterte Feeds; Einstellungen und Blacklist wirken so sofort, ohne neu zu laden. */
+    private val rawFeeds = HashMap<String, List<VideoCardItem>>()
+    private val feedJobs = HashMap<String, Job>()
+    private var wishPool: List<VideoCardItem> = emptyList()
+    private var wishJob: Job? = null
+
+    private var suggestJob: Job? = null
+    private var searchJob: Job? = null
+    private var searchCursor: YouTubeRepository.SearchCursor? = null
+    private var channelJob: Job? = null
+    private var channelCursor: YouTubeRepository.ChannelCursor? = null
+    private var channelTabs: Map<String, ListLinkHandler> = emptyMap()
+
+    /** Holt echte Veröffentlichungstage für Karten nach, die gerade zu sehen sind. */
+    val exactDates = ExactDates(viewModelScope, youTube::resolveExactDateForCard)
 
     init {
         reloadLocalState()
-        val kiosks = ytRepo.getAvailableKiosks()
-        val initialMode = resolveInitialHomeMode(_uiState.value)
-        _uiState.update {
-            it.copy(
-                availableKiosks = kiosks,
-                selectedKioskId = kiosks.firstOrNull()?.first,
-                homeFeedMode = initialMode
-            )
-        }
-        refreshInfusionChannels(forceRefresh = false)
-        refreshHomeFeed(forceRefresh = false)
-        startPlayerTicker()
-    }
-
-    private fun resolveInitialHomeMode(st: CleanTubeUiState): String {
-        if (st.auth.isLoggedIn) return "yt_home"
-        return when (st.settings.defaultHomeTab) {
-            "local_subs" -> "local_subs"
-            "trending" -> "trending"
-            else -> if (st.localSubscriptions.isNotEmpty()) "local_subs" else "trending"
-        }
+        mutableState.update { it.copy(kiosks = youTube.getAvailableKiosks()) }
+        viewModelScope.launch { watch.notices.collect { n -> mutableState.update { it.copy(snackbar = n) } } }
+        viewModelScope.launch { watch.watchedChanged.collect { publishWishChannels() } }
+        refreshWishChannels(force = false)
+        loadFeed(state.activeHomeFeed)
     }
 
     private fun reloadLocalState() {
-        _uiState.update {
+        mutableState.update {
             it.copy(
                 settings = storage.loadSettings(),
                 auth = storage.loadAuth(),
@@ -154,737 +86,668 @@ class CleanTubeViewModel(application: Application) : AndroidViewModel(applicatio
                 blacklistKeywords = storage.loadBlacklistKeywords()
             )
         }
-        recomputeInfusionView()
-        recomputeHomeFeedView()
+        refreshChannelLabels()
+        publishWishChannels()
+        publishAllFeeds()
     }
 
-    private fun startPlayerTicker() {
-        viewModelScope.launch {
-            while (isActive) {
-                val pos = player.currentPosition.coerceAtLeast(0L)
-                val dur = player.duration.coerceAtLeast(0L)
-                val playing = player.isPlaying
-                val buffering = player.playbackState == Player.STATE_BUFFERING
-                val speed = player.playbackParameters.speed
-
-                _uiState.update {
-                    it.copy(
-                        isPlaying = playing,
-                        isBuffering = buffering,
-                        positionMs = pos,
-                        durationMs = dur,
-                        playbackSpeed = speed
-                    )
-                }
-
-                if (playing) {
-                    checkSponsorBlockAutoSkip(pos / 1000.0)
-                }
-                delay(350)
-            }
-        }
-    }
-
-    private fun checkSponsorBlockAutoSkip(nowSec: Double) {
-        val st = _uiState.value
-        if (!st.settings.enableSponsorBlock || !st.settings.sbAutoSkip) return
-        if (st.sponsorSegments.isEmpty()) return
-
-        for (seg in st.sponsorSegments) {
-            if (seg.actionType != "skip") continue
-            if (skippedSponsorUuids.contains(seg.uuid)) continue
-            if (nowSec >= seg.startSec && nowSec < seg.endSec - 0.6) {
-                skippedSponsorUuids.add(seg.uuid)
-                player.seekTo((seg.endSec * 1000.0).toLong())
-                val secs = (seg.endSec - seg.startSec).toInt().coerceAtLeast(1)
-                val label = Formatters.sbCategoryLabel(seg.category)
-                showNotice(
-                    message = "$label übersprungen (${secs}s)",
-                    actionLabel = "Zurück",
-                    onAction = { player.seekTo((seg.startSec * 1000.0).toLong().coerceAtLeast(0L)) }
+    private fun refreshChannelLabels() {
+        val labels = (storage.loadChannels() + storage.loadLocalSubscriptions()).mapNotNull { key ->
+            storage.cachedChannel(key)?.let { c ->
+                key.lowercase() to ChannelLabel(
+                    name = c.channelName.ifBlank { key },
+                    avatarUrl = c.avatarUrl.ifBlank { c.videos.firstOrNull()?.channelAvatarUrl.orEmpty() },
+                    channelId = c.channelId
                 )
-                break
             }
+        }.toMap()
+        mutableState.update { it.copy(channelLabels = labels) }
+    }
+
+    // --- Navigation ---
+    fun selectTab(tab: MainTab) {
+        watch.minimize()
+        mutableState.update {
+            it.copy(
+                selectedTab = tab,
+                searchOpen = false,
+                channelPage = null,
+                settingsPage = null,
+                openPlaylistId = null
+            )
+        }
+        when (tab) {
+            MainTab.HOME -> loadFeed(state.activeHomeFeed)
+            MainTab.SUBS -> loadFeed(state.subsFeed)
+            else -> Unit
         }
     }
 
-    fun selectTab(tab: MainTab) {
-        _uiState.update { it.copy(selectedTab = tab, isWatchExpanded = false, isFullscreen = false) }
+    /** Eine Ebene zurück; siehe [CleanTubeUiState.canGoBack]. */
+    fun goBack() {
+        val st = state
+        when {
+            st.channelPage != null -> closeChannel()
+            st.searchOpen -> closeSearch()
+            st.settingsPage != null -> openSettingsPage(null)
+            st.openPlaylistId != null -> openPlaylist(null)
+            else -> selectTab(MainTab.HOME)
+        }
     }
 
-    fun openLoginDialog(open: Boolean) {
-        _uiState.update { it.copy(showLoginDialog = open) }
+    fun openSettingsPage(page: SettingsPage?) = mutableState.update { it.copy(settingsPage = page) }
+
+    fun openAccount() {
+        if (state.auth.isLoggedIn) {
+            selectTab(MainTab.SETTINGS)
+            openSettingsPage(SettingsPage.ACCOUNT)
+        } else {
+            openLoginDialog(true)
+        }
     }
+
+    fun openVideo(video: VideoCardItem) = watch.open(video)
+
+    fun handleExternalYouTubeUrl(url: String) {
+        val videoId = Formatters.extractVideoIdFromUrl(url)
+        if (videoId == null) {
+            val channel = Regex("""https?://\S+""").find(url)?.value?.let(Formatters::normalizeChannelInput)
+            if (channel != null) openChannel(channel) else showNotice("Mit diesem Link kann CleanTube nichts anfangen.")
+            return
+        }
+        val st = state.settings
+        if (url.contains("/shorts/", ignoreCase = true) && st.enableRemoveShorts && st.shortsRedirectMode == "home") {
+            selectTab(MainTab.HOME)
+            showNotice("Shorts-Link blockiert")
+            return
+        }
+        watch.open(videoId)
+    }
+
+    // --- Konto ---
+    fun openLoginDialog(open: Boolean) = mutableState.update { it.copy(showLoginDialog = open) }
 
     fun onLoginSuccess(cookieHeader: String) {
         storage.saveAuth(cookieHeader, "YouTube-Account verbunden")
-        _uiState.update {
-            it.copy(
-                auth = storage.loadAuth(),
-                showLoginDialog = false,
-                homeFeedMode = "yt_home"
-            )
-        }
-        showNotice("YouTube-Login aktiv. Personalisierter Feed wird geladen…")
-        refreshHomeFeed(forceRefresh = true)
+        mutableState.update { it.copy(auth = storage.loadAuth(), showLoginDialog = false, homeFeed = null) }
+        showNotice("Angemeldet – deine Empfehlungen werden geladen")
+        loadFeed(Feeds.YT_HOME, force = true)
     }
 
     fun logout() {
         storage.clearAuth()
-        val nextMode = if (_uiState.value.localSubscriptions.isNotEmpty()) "local_subs" else "trending"
-        _uiState.update {
+        listOf(Feeds.YT_HOME, Feeds.YT_SUBS).forEach {
+            feedJobs.remove(it)?.cancel()
+            rawFeeds.remove(it)
+        }
+        mutableState.update {
             it.copy(
                 auth = AuthState(),
-                homeFeedMode = nextMode
+                homeFeed = null,
+                subsFeed = Feeds.LOCAL_SUBS,
+                feeds = it.feeds - Feeds.YT_HOME - Feeds.YT_SUBS
             )
         }
-        showNotice("Ausgeloggt – App läuft wieder komplett anonym.")
-        refreshHomeFeed(forceRefresh = false)
+        showNotice("Abgemeldet – die App läuft wieder anonym")
+        loadFeed(state.activeHomeFeed)
     }
 
-    fun setHomeFeedMode(mode: String) {
-        if (_uiState.value.homeFeedMode == mode && rawHomeFeed.isNotEmpty()) return
-        _uiState.update { it.copy(homeFeedMode = mode) }
-        refreshHomeFeed(forceRefresh = false)
+    // --- Feeds ---
+    fun selectHomeFeed(key: String?) {
+        mutableState.update { it.copy(homeFeed = key) }
+        loadFeed(state.activeHomeFeed)
     }
 
-    fun selectKiosk(kioskId: String) {
-        _uiState.update { it.copy(selectedKioskId = kioskId, homeFeedMode = "trending") }
-        refreshHomeFeed(forceRefresh = true)
+    fun selectSubsFeed(key: String) {
+        mutableState.update { it.copy(subsFeed = key) }
+        loadFeed(key)
     }
 
-    fun refreshHomeFeed(forceRefresh: Boolean = false) {
-        homeFeedJob?.cancel()
-        homeFeedJob = viewModelScope.launch {
-            val st = _uiState.value
-            _uiState.update { it.copy(homeFeedLoading = true) }
-            val fetched = when (st.homeFeedMode) {
-                "yt_home" -> if (st.auth.isLoggedIn) innerTube.fetchBrowseFeed("FEwhat_to_watch") else emptyList()
-                "yt_subs" -> if (st.auth.isLoggedIn) innerTube.fetchBrowseFeed("FEsubscriptions") else emptyList()
-                "local_subs" -> ytRepo.fetchLocalSubscriptionsFeed(
-                    channels = st.localSubscriptions,
-                    forceRefresh = forceRefresh,
-                    cacheMinutes = st.settings.infusionCacheMinutes
-                )
-                else -> {
-                    val (usedKiosk, items) = ytRepo.fetchKioskVideos(
-                        requestedKioskId = st.selectedKioskId,
-                        removeShorts = st.settings.enableRemoveShorts
+    fun refreshHome() {
+        if (state.homeFeed == null) refreshWishChannels(force = true)
+        loadFeed(state.activeHomeFeed, force = true)
+    }
+
+    fun loadFeed(key: String, force: Boolean = false) {
+        if (!force && (feedJobs[key]?.isActive == true || (state.feed(key).loaded && state.feed(key).error == null))) return
+        feedJobs[key]?.cancel()
+        exactDates.retry()
+
+        if (key == Feeds.LOCAL_SUBS) {
+            // Alten Stand sofort zeigen, frische Videos kommen kurz darauf nach
+            rawFeeds[key] = sortSubscriptions(youTube.cachedVideos(state.localSubscriptions))
+            publishFeed(key)
+        }
+        updateFeed(key) { it.copy(loading = true, error = null) }
+        feedJobs[key] = viewModelScope.launch {
+            try {
+                var failed = emptyList<String>()
+                var partialError: Throwable? = null
+                val videos = when (key) {
+                    Feeds.YT_HOME -> app.innerTube.fetchBrowseFeed("FEwhat_to_watch")
+                    Feeds.YT_SUBS -> app.innerTube.fetchBrowseFeed("FEsubscriptions")
+                    Feeds.DISCOVER -> youTube.fetchDiscover()
+                    Feeds.LOCAL_SUBS -> {
+                        val res = youTube.fetchChannels(
+                            state.localSubscriptions, force, state.settings.infusionCacheMinutes
+                        )
+                        failed = res.failed
+                        partialError = res.error
+                        refreshChannelLabels()
+                        sortSubscriptions(res.videos)
+                    }
+                    else -> youTube.fetchKiosk(requireNotNull(Feeds.kioskId(key)))
+                }
+                rawFeeds[key] = videos
+                publishFeed(key)
+                updateFeed(key) {
+                    val allFailed = failed.isNotEmpty() && failed.size == state.localSubscriptions.size
+                    it.copy(
+                        loading = false,
+                        loaded = true,
+                        error = if (allFailed) ErrorMessages.describe(partialError) else null,
+                        failedChannels = if (allFailed) emptyList() else failed
                     )
-                    if (usedKiosk != st.selectedKioskId && st.availableKiosks.any { it.first == usedKiosk }) {
-                        _uiState.update { it.copy(selectedKioskId = usedKiosk) }
-                    }
-                    items
                 }
-            }
-            rawHomeFeed = fetched
-            _uiState.update { it.copy(homeFeedLoading = false) }
-            recomputeHomeFeedView()
-            if (st.homeFeedMode == "yt_home" || st.homeFeedMode == "yt_subs") {
-                enrichCardExactDates(_uiState.value.homeFeedVideos)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateFeed(key) { it.copy(loading = false, loaded = true, error = ErrorMessages.describe(e)) }
             }
         }
     }
 
-    private fun recomputeHomeFeedView() {
-        val st = _uiState.value
-        val filtered = rawHomeFeed.filter { card ->
-            if (st.settings.enableRemoveShorts && card.isShort) return@filter false
-            !isCardBlacklisted(card, st.settings, st.blacklistChannels, st.blacklistKeywords)
+    private fun sortSubscriptions(videos: List<VideoCardItem>) = videos.distinctBy { it.videoId }.sortedWith(
+        compareBy<VideoCardItem> { it.ageMinutes }
+            .thenByDescending { it.exactDateIso.orEmpty() }
+            .thenBy { it.orderInChannel }
+    )
+
+    private fun updateFeed(key: String, change: (FeedState) -> FeedState) =
+        mutableState.update { it.copy(feeds = it.feeds + (key to change(it.feed(key)))) }
+
+    private fun publishFeed(key: String) {
+        val cfg = state.settings
+        val blocked = storage.blockFilter()
+        val visible = rawFeeds[key].orEmpty().filter { !(cfg.enableRemoveShorts && it.isShort) && !blocked(it) }
+        val limit = if (cfg.enableHomeVideoLimit) cfg.homeVideoLimit.coerceAtLeast(1) else Int.MAX_VALUE
+        updateFeed(key) { it.copy(videos = visible.take(limit), limitReached = visible.size > limit) }
+    }
+
+    private fun publishAllFeeds() = rawFeeds.keys.toList().forEach(::publishFeed)
+
+    // --- Lokale Abos ---
+    fun addSubscription(input: String) {
+        val key = parseChannel(input) ?: return
+        if (state.isSubscribed(key)) {
+            showNotice("Diesen Kanal hast du schon abonniert.")
+            return
         }
-        val limit = st.settings.homeVideoLimit.coerceAtLeast(1)
-        val limited = if (st.settings.enableHomeVideoLimit && filtered.size > limit) {
-            filtered.take(limit)
-        } else {
-            filtered
+        saveSubscriptions(state.localSubscriptions + key)
+        showNotice("Abonniert")
+    }
+
+    fun removeSubscription(key: String) {
+        val before = state.localSubscriptions
+        val saved = state.savedKey(before, key) ?: return
+        saveSubscriptions(before - saved)
+        showNotice("Abo entfernt", "Rückgängig") { saveSubscriptions(before) }
+    }
+
+    fun toggleSubscription(key: String) {
+        if (key.isBlank()) return
+        if (state.isSubscribed(key)) removeSubscription(key) else addSubscription(key)
+    }
+
+    fun copyWishChannelsToSubscriptions() {
+        val merged = (state.localSubscriptions + state.savedChannels).distinctBy { it.lowercase() }
+        val added = merged.size - state.localSubscriptions.size
+        saveSubscriptions(merged)
+        showNotice(if (added == 1) "1 Kanal übernommen" else "$added Kanäle übernommen")
+    }
+
+    private fun saveSubscriptions(keys: List<String>) {
+        storage.saveLocalSubscriptions(keys)
+        mutableState.update { it.copy(localSubscriptions = keys) }
+        refreshChannelLabels()
+        // Neu zusammenstellen; bereits geladene Kanäle kommen dabei aus dem Cache
+        feedJobs.remove(Feeds.LOCAL_SUBS)?.cancel()
+        markStale(Feeds.LOCAL_SUBS)
+        loadFeed(Feeds.LOCAL_SUBS)
+    }
+
+    private fun markStale(key: String) = updateFeed(key) { it.copy(loaded = false) }
+
+    private fun parseChannel(input: String): String? {
+        val key = Formatters.normalizeChannelInput(input)
+        if (key == null) showNotice("Bitte @Handle, Kanal-Link oder UC-ID eingeben.")
+        return key
+    }
+
+    // --- Wunsch-Kanäle ---
+    fun refreshWishChannels(force: Boolean) {
+        wishJob?.cancel()
+        val channels = state.savedChannels
+        wishPool = youTube.cachedVideos(channels)
+        publishWishChannels()
+        if (channels.isEmpty()) {
+            mutableState.update { it.copy(infusion = FeedState(loaded = true)) }
+            return
         }
-        _uiState.update {
+        mutableState.update { it.copy(infusion = it.infusion.copy(loading = true, error = null)) }
+        wishJob = viewModelScope.launch {
+            val res = youTube.fetchChannels(channels, force, state.settings.infusionCacheMinutes)
+            wishPool = res.videos
+            refreshChannelLabels()
+            publishWishChannels()
+            val allFailed = res.failed.size == channels.size
+            mutableState.update {
+                it.copy(
+                    infusion = it.infusion.copy(
+                        loading = false,
+                        loaded = true,
+                        error = if (allFailed) ErrorMessages.describe(res.error) else null,
+                        failedChannels = if (allFailed) emptyList() else res.failed
+                    )
+                )
+            }
+        }
+    }
+
+    private fun publishWishChannels() {
+        val selection = Infusion.select(
+            pool = wishPool,
+            watched = storage.loadWatchedIds().toHashSet(),
+            isBlocked = storage.blockFilter(),
+            settings = state.settings
+        )
+        mutableState.update {
             it.copy(
-                homeFeedVideos = limited,
-                homeLimitReached = st.settings.enableHomeVideoLimit && filtered.size >= limit
+                infusion = it.infusion.copy(videos = selection.videos),
+                infusionTotalUnwatched = selection.totalUnwatched
             )
         }
     }
 
-    private fun enrichCardExactDates(cards: List<VideoCardItem>) {
-        if (!_uiState.value.settings.enableExactUploadDate) return
-        dateEnrichJob?.cancel()
-        dateEnrichJob = viewModelScope.launch {
-            val dateCache = storage.loadDateCache()
-            var updated = false
-            val enriched = rawHomeFeed.map { card ->
-                if (!card.exactDateIso.isNullOrBlank()) return@map card
-                val cached = dateCache[card.videoId]
-                if (!cached.isNullOrBlank()) {
-                    updated = true
-                    return@map card.copy(exactDateIso = cached)
-                }
-                if (cards.any { it.videoId == card.videoId }) {
-                    val fetched = ytRepo.resolveExactDateForCard(card.videoId)
-                    if (!fetched.isNullOrBlank()) {
-                        updated = true
-                        return@map card.copy(exactDateIso = fetched)
-                    }
-                }
-                card
-            }
-            if (updated) {
-                rawHomeFeed = enriched
-                recomputeHomeFeedView()
-            }
-        }
-    }
-
-    // --- Lokale Abos (NewPipe-Style) ---
-    fun addLocalSubscription(rawInput: String) {
-        val key = Formatters.normalizeChannelInput(rawInput)
-        if (key == null) {
-            showNotice("Ungültige Eingabe. Bitte @Handle, Kanal-URL oder UC-ID eingeben.")
-            return
-        }
-        val current = storage.loadLocalSubscriptions()
-        if (current.any { it.equals(key, ignoreCase = true) }) {
-            showNotice("\"$key\" ist bereits abonniert.")
-            return
-        }
-        val next = current + key
-        storage.saveLocalSubscriptions(next)
-        _uiState.update { it.copy(localSubscriptions = next) }
-        showNotice("$key lokal abonniert.")
-        if (_uiState.value.homeFeedMode == "local_subs") {
-            refreshHomeFeed(forceRefresh = false)
-        }
-    }
-
-    fun removeLocalSubscription(key: String) {
-        val next = storage.loadLocalSubscriptions().filterNot { it.equals(key, ignoreCase = true) }
-        storage.saveLocalSubscriptions(next)
-        _uiState.update { it.copy(localSubscriptions = next) }
-        showNotice("$key aus lokalen Abos entfernt.")
-        if (_uiState.value.homeFeedMode == "local_subs") {
-            refreshHomeFeed(forceRefresh = false)
-        }
-    }
-
-    fun toggleLocalSubscription(channelKey: String) {
-        if (channelKey.isBlank()) return
-        val exists = _uiState.value.localSubscriptions.any { it.equals(channelKey, ignoreCase = true) }
-        if (exists) removeLocalSubscription(channelKey) else addLocalSubscription(channelKey)
-    }
-
-    fun copyInfusionToLocalSubs() {
-        val infusion = storage.loadChannels()
-        if (infusion.isEmpty()) return
-        val current = storage.loadLocalSubscriptions()
-        val merged = (current + infusion).distinctBy { it.lowercase() }
-        storage.saveLocalSubscriptions(merged)
-        _uiState.update { it.copy(localSubscriptions = merged) }
-        showNotice("${merged.size} Kanäle in lokalen Abos.")
-        if (_uiState.value.homeFeedMode == "local_subs") {
-            refreshHomeFeed(forceRefresh = false)
-        }
-    }
-
-    // --- Wunsch-Kanäle (Infusion) ---
-    fun refreshInfusionChannels(forceRefresh: Boolean) {
-        val channels = storage.loadChannels()
-        if (channels.isEmpty()) {
-            infusionPool = emptyList()
-            recomputeInfusionView()
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(infusionLoading = true) }
-            val allVideos = mutableListOf<VideoCardItem>()
-            val cacheMins = _uiState.value.settings.infusionCacheMinutes
-            for (ch in channels) {
-                runCatching { ytRepo.fetchChannelVideos(ch, forceRefresh, cacheMins) }
-                    .onSuccess { (_, vids) -> allVideos.addAll(vids) }
-            }
-            infusionPool = allVideos
-            _uiState.update { it.copy(infusionLoading = false) }
-            recomputeInfusionView()
-        }
-    }
-
-    fun toggleInfusionCollapsed() {
-        val next = !_uiState.value.infusionCollapsed
+    fun toggleWishCollapsed() {
+        val next = !state.infusionCollapsed
         storage.setInfusionCollapsed(next)
-        _uiState.update { it.copy(infusionCollapsed = next) }
+        mutableState.update { it.copy(infusionCollapsed = next) }
     }
 
-    fun addInfusionChannel(rawInput: String) {
-        val key = Formatters.normalizeChannelInput(rawInput)
-        if (key == null) {
-            showNotice("Ungültige Eingabe. Bitte @Handle, Kanal-URL oder UC-ID eingeben.")
+    fun addWishChannel(input: String) {
+        val key = parseChannel(input) ?: return
+        if (state.isPinned(key)) {
+            showNotice("Dieser Kanal ist schon angepinnt.")
             return
         }
-        val current = storage.loadChannels()
-        if (current.any { it.equals(key, ignoreCase = true) }) {
-            showNotice("\"$key\" ist bereits in deinen Wunsch-Kanälen.")
-            return
-        }
-        val next = current + key
-        storage.saveChannels(next)
-        _uiState.update { it.copy(savedChannels = next) }
-        showNotice("$key hinzugefügt – lade Videos…")
-        refreshInfusionChannels(forceRefresh = true)
+        saveWishChannels(state.savedChannels + key)
+        showNotice("Zu deinen Wunsch-Kanälen hinzugefügt")
     }
 
-    fun removeInfusionChannel(key: String) {
-        val next = storage.loadChannels().filterNot { it.equals(key, ignoreCase = true) }
-        storage.saveChannels(next)
-        infusionPool = infusionPool.filterNot { it.channelKey.equals(key, ignoreCase = true) }
-        _uiState.update { it.copy(savedChannels = next) }
-        recomputeInfusionView()
-        showNotice("$key aus Wunsch-Kanälen entfernt.")
+    fun removeWishChannel(key: String) {
+        val before = state.savedChannels
+        val saved = state.savedKey(before, key) ?: return
+        saveWishChannels(before - saved)
+        showNotice("Wunsch-Kanal entfernt", "Rückgängig") { saveWishChannels(before) }
     }
 
-    fun toggleWatchChannelInfusion(channelKey: String) {
-        if (channelKey.isBlank()) return
-        val exists = _uiState.value.savedChannels.any { it.equals(channelKey, ignoreCase = true) }
-        if (exists) removeInfusionChannel(channelKey) else addInfusionChannel(channelKey)
+    fun toggleWishChannel(key: String) {
+        if (key.isBlank()) return
+        if (state.isPinned(key)) removeWishChannel(key) else addWishChannel(key)
     }
 
-    fun markVideoWatchedFromCard(video: VideoCardItem) {
+    private fun saveWishChannels(keys: List<String>) {
+        storage.saveChannels(keys)
+        mutableState.update { it.copy(savedChannels = keys) }
+        refreshWishChannels(force = false)
+    }
+
+    fun markWatched(video: VideoCardItem) {
         storage.markWatched(video.videoId)
-        _uiState.update { it.copy(lastDismissedVideo = video.videoId to video.title) }
-        recomputeInfusionView()
-    }
-
-    fun undoLastDismissed() {
-        val last = _uiState.value.lastDismissedVideo ?: return
-        storage.unmarkWatched(last.first)
-        _uiState.update { it.copy(lastDismissedVideo = null) }
-        recomputeInfusionView()
+        publishWishChannels()
+        showNotice("Als gesehen markiert", "Rückgängig") {
+            storage.unmarkWatched(video.videoId)
+            publishWishChannels()
+        }
     }
 
     fun resetWatchedList() {
+        val before = storage.loadWatchedIds()
         storage.saveWatchedIds(emptyList())
-        _uiState.update { it.copy(lastDismissedVideo = null) }
-        recomputeInfusionView()
-        showNotice("Lokale Gesehen-Liste zurückgesetzt.")
+        publishWishChannels()
+        showNotice("Gesehen-Liste geleert", "Rückgängig") {
+            storage.saveWatchedIds(before)
+            publishWishChannels()
+        }
     }
 
-    private fun recomputeInfusionView() {
-        val st = _uiState.value
-        val watchedSet = storage.loadWatchedIds().toSet()
-        val activeKeys = st.savedChannels.map { it.lowercase() }.toSet()
-        val seenIds = HashSet<String>()
+    // --- Suche ---
+    fun openSearch() = mutableState.update { it.copy(searchOpen = true, channelPage = null) }
 
-        val unwatched = infusionPool.filter { v ->
-            activeKeys.contains(v.channelKey.lowercase()) &&
-                seenIds.add(v.videoId) &&
-                !watchedSet.contains(v.videoId) &&
-                v.percentWatched < st.settings.infusionWatchedPercent
-        }
-
-        val maxVideos = st.settings.infusionMaxVideos.coerceAtLeast(1)
-        val maxPerCh = st.settings.infusionMaxPerChannel.coerceAtLeast(1)
-        val selected = mutableListOf<VideoCardItem>()
-
-        if (st.settings.infusionSortMode == "roundrobin") {
-            val queues = unwatched.groupBy { it.channelKey }.values.toList()
-            var round = 0
-            while (selected.size < maxVideos && round < maxPerCh) {
-                var added = false
-                for (q in queues) {
-                    if (selected.size >= maxVideos) break
-                    if (round < q.size) {
-                        selected.add(q[round])
-                        added = true
-                    }
-                }
-                if (!added) break
-                round++
-            }
-        } else {
-            val sorted = unwatched.sortedWith(
-                compareBy<VideoCardItem> { it.ageMinutes }.thenBy { it.orderInChannel }
-            )
-            val counts = HashMap<String, Int>()
-            for (v in sorted) {
-                if (selected.size >= maxVideos) break
-                val cnt = counts[v.channelKey] ?: 0
-                if (cnt >= maxPerCh) continue
-                counts[v.channelKey] = cnt + 1
-                selected.add(v)
-            }
-        }
-
-        _uiState.update {
-            it.copy(
-                infusionVideos = selected,
-                infusionTotalUnwatched = unwatched.size
-            )
-        }
+    fun closeSearch() {
+        suggestJob?.cancel()
+        searchJob?.cancel()
+        searchCursor = null
+        mutableState.update { it.copy(searchOpen = false, search = SearchState()) }
     }
 
     fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        updateSearch { it.copy(query = query, suggestions = if (query.isBlank()) emptyList() else it.suggestions) }
+        suggestJob?.cancel()
+        if (query.isBlank()) return
+        suggestJob = viewModelScope.launch {
+            delay(250)
+            // Vorschläge sind Beiwerk – ohne Netz bleibt die Liste einfach leer
+            val list = try {
+                youTube.searchSuggestions(query.trim())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            updateSearch { it.copy(suggestions = list) }
+        }
     }
 
-    fun executeSearch() {
-        val q = _uiState.value.searchQuery.trim()
+    fun search(query: String = state.search.query) {
+        val q = query.trim()
         if (q.isEmpty()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(searchLoading = true) }
-            val st = _uiState.value
-            val results = runCatching {
-                ytRepo.searchVideos(q, st.settings.enableRemoveShorts)
-            }.getOrDefault(emptyList())
-                .filterNot { isCardBlacklisted(it, st.settings, st.blacklistChannels, st.blacklistKeywords) }
-            _uiState.update { it.copy(searchLoading = false, searchResults = results) }
-        }
-    }
-
-    fun openVideo(videoId: String) {
-        // Falls exakt dieses Video schon im Mini-Player läuft -> einfach wieder aufklappen
-        if (_uiState.value.activeVideoId == videoId && _uiState.value.videoDetail != null) {
-            _uiState.update { it.copy(isWatchExpanded = true) }
+        // Eingefügter Link statt Suchbegriff: direkt öffnen
+        if (q.startsWith("http") && Formatters.extractVideoIdFromUrl(q) != null) {
+            handleExternalYouTubeUrl(q)
             return
         }
-
-        skippedSponsorUuids.clear()
-        autoMarkJob?.cancel()
-        _uiState.update {
-            it.copy(
-                activeVideoId = videoId,
-                isWatchExpanded = true,
-                isFullscreen = false,
-                videoLoading = true,
-                videoError = null,
-                videoDetail = null,
-                selectedVideoStream = null,
-                selectedAudioStream = null,
-                selectedSubtitle = null,
-                rydDislikes = null,
-                comments = emptyList(),
-                sponsorSegments = emptyList()
-            )
-        }
-
-        viewModelScope.launch {
-            val settings = _uiState.value.settings
-            runCatching { ytRepo.loadVideoDetail(videoId, settings) }
-                .onSuccess { detail ->
-                    val filteredRelated = detail.relatedVideos.filterNot {
-                        isCardBlacklisted(
-                            it,
-                            settings,
-                            _uiState.value.blacklistChannels,
-                            _uiState.value.blacklistKeywords
-                        )
-                    }
-                    val cleanDetail = detail.copy(relatedVideos = filteredRelated)
-                    _uiState.update {
-                        it.copy(
-                            videoLoading = false,
-                            videoDetail = cleanDetail,
-                            selectedVideoStream = cleanDetail.selectedVideoStream,
-                            selectedAudioStream = cleanDetail.selectedAudioStream,
-                            selectedSubtitle = null
-                        )
-                    }
-                    app.playerController.loadAndPlay(
-                        detail = cleanDetail,
-                        videoOption = cleanDetail.selectedVideoStream,
-                        audioOption = cleanDetail.selectedAudioStream,
-                        subtitleOption = null
+        suggestJob?.cancel()
+        searchJob?.cancel()
+        searchCursor = null
+        if (state.settings.enableHistory) libraryRepo.update { it.rememberSearch(q) }
+        updateSearch { SearchState(query = q, submitted = q, loading = true) }
+        searchJob = viewModelScope.launch {
+            try {
+                val page = youTube.search(q)
+                searchCursor = page.cursor
+                updateSearch {
+                    it.copy(
+                        loading = false,
+                        channels = page.channels.distinctBy { c -> c.key },
+                        videos = visibleOnly(page.videos),
+                        hasMore = page.cursor != null
                     )
-
-                    if (settings.enableChannelInfusion && settings.infusionAutoMarkSeconds > 0) {
-                        autoMarkJob = viewModelScope.launch {
-                            delay(settings.infusionAutoMarkSeconds * 1000L)
-                            if (_uiState.value.activeVideoId == videoId) {
-                                storage.markWatched(videoId)
-                                recomputeInfusionView()
-                            }
-                        }
-                    }
-
-                    if (settings.enableRYD) {
-                        launch {
-                            val dislikes = externalApis.fetchDislikes(videoId)
-                            if (_uiState.value.activeVideoId == videoId) {
-                                _uiState.update { it.copy(rydDislikes = dislikes) }
-                            }
-                        }
-                    }
-                    if (settings.enableSponsorBlock) {
-                        launch {
-                            val segs = externalApis.fetchSponsorSegments(
-                                videoId,
-                                settings.sbCategories.activeList()
-                            )
-                            if (_uiState.value.activeVideoId == videoId) {
-                                _uiState.update { it.copy(sponsorSegments = segs) }
-                            }
-                        }
-                    }
-                    launch {
-                        _uiState.update { it.copy(commentsLoading = true) }
-                        val list = runCatching { ytRepo.loadComments(videoId) }.getOrDefault(emptyList())
-                        if (_uiState.value.activeVideoId == videoId) {
-                            _uiState.update { it.copy(commentsLoading = false, comments = list) }
-                        }
-                    }
                 }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            videoLoading = false,
-                            videoError = err.message ?: "Video konnte nicht geladen werden."
-                        )
-                    }
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateSearch { it.copy(loading = false, error = ErrorMessages.describe(e)) }
+            }
         }
     }
 
-    // --- Video-Einstellungen live umschalten (Position bleibt erhalten!) ---
-    fun selectVideoStream(option: VideoStreamOption) {
-        val st = _uiState.value
-        val detail = st.videoDetail ?: return
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.playWhenReady
-        _uiState.update { it.copy(selectedVideoStream = option) }
-        app.playerController.loadAndPlay(
-            detail = detail,
-            videoOption = option,
-            audioOption = st.selectedAudioStream,
-            subtitleOption = st.selectedSubtitle,
-            startPositionMs = pos,
-            autoPlay = wasPlaying
-        )
-        showNotice("Qualität: ${option.label}")
+    fun loadMoreResults() {
+        val cursor = searchCursor ?: return
+        if (state.search.loading || state.search.loadingMore) return
+        updateSearch { it.copy(loadingMore = true, error = null) }
+        searchJob = viewModelScope.launch {
+            try {
+                val page = youTube.searchMore(cursor)
+                searchCursor = page.cursor
+                updateSearch {
+                    it.copy(
+                        loadingMore = false,
+                        videos = (it.videos + visibleOnly(page.videos)).distinctBy { v -> v.videoId },
+                        hasMore = page.cursor != null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateSearch { it.copy(loadingMore = false, error = ErrorMessages.describe(e)) }
+            }
+        }
     }
 
-    fun selectAudioStream(option: AudioStreamOption) {
-        val st = _uiState.value
-        val detail = st.videoDetail ?: return
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.playWhenReady
-        _uiState.update { it.copy(selectedAudioStream = option) }
-        app.playerController.loadAndPlay(
-            detail = detail,
-            videoOption = st.selectedVideoStream,
-            audioOption = option,
-            subtitleOption = st.selectedSubtitle,
-            startPositionMs = pos,
-            autoPlay = wasPlaying
-        )
-        showNotice("Audiospur: ${option.label}")
+    fun forgetSearch(query: String) = libraryRepo.update { it.forgetSearch(query) }
+
+    fun clearSearchHistory() {
+        val before = library.value.searchHistory
+        libraryRepo.update { it.copy(searchHistory = emptyList()) }
+        showNotice("Suchverlauf gelöscht", "Rückgängig") { libraryRepo.update { it.copy(searchHistory = before) } }
     }
 
-    fun selectSubtitle(option: SubtitleOption?) {
-        val st = _uiState.value
-        val detail = st.videoDetail ?: return
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.playWhenReady
-        _uiState.update { it.copy(selectedSubtitle = option) }
-        app.playerController.loadAndPlay(
-            detail = detail,
-            videoOption = st.selectedVideoStream,
-            audioOption = st.selectedAudioStream,
-            subtitleOption = option,
-            startPositionMs = pos,
-            autoPlay = wasPlaying
-        )
-        showNotice(option?.let { "Untertitel: ${it.displayName}" } ?: "Untertitel aus")
+    private fun updateSearch(change: (SearchState) -> SearchState) =
+        mutableState.update { it.copy(search = change(it.search)) }
+
+    private fun visibleOnly(videos: List<VideoCardItem>): List<VideoCardItem> {
+        val blocked = storage.blockFilter()
+        return videos.filter { !(state.settings.enableRemoveShorts && it.isShort) && !blocked(it) }
     }
 
-    fun toggleSubtitlesQuick() {
-        val st = _uiState.value
-        val detail = st.videoDetail ?: return
-        if (detail.subtitles.isEmpty()) {
-            showNotice("Keine Untertitel für dieses Video verfügbar.")
+    // --- Kanalseite ---
+    fun openChannel(key: String, name: String = "", avatarUrl: String = "") {
+        if (Formatters.channelKeyToUrl(key) == null) {
+            showNotice("Zu diesem Kanal fehlt die Adresse.")
             return
         }
-        if (st.selectedSubtitle != null) {
-            selectSubtitle(null)
-        } else {
-            val best = transcriptFormatter.pickBestSubtitle(detail.subtitles) ?: detail.subtitles.first()
-            selectSubtitle(best)
-        }
-    }
-
-    fun toggleFullscreen() {
-        _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
-    }
-
-    fun setFullscreen(fullscreen: Boolean) {
-        _uiState.update { it.copy(isFullscreen = fullscreen) }
-    }
-
-    fun toggleLandscapeComments() {
-        _uiState.update { it.copy(showLandscapeComments = !it.showLandscapeComments) }
-    }
-
-    fun minimizeWatchScreen() {
-        _uiState.update { it.copy(isWatchExpanded = false, isFullscreen = false) }
-    }
-
-    fun expandWatchScreen() {
-        if (_uiState.value.activeVideoId != null) {
-            _uiState.update { it.copy(isWatchExpanded = true) }
-        }
-    }
-
-    fun stopAndClosePlayer() {
-        autoMarkJob?.cancel()
-        app.playerController.stopPlayback()
-        _uiState.update {
+        watch.minimize()
+        val label = state.channelLabels[key.lowercase()]
+        mutableState.update {
             it.copy(
-                activeVideoId = null,
-                isWatchExpanded = false,
-                isFullscreen = false,
-                videoDetail = null,
-                isPlaying = false
+                channelPage = ChannelPageState(
+                    key = key,
+                    name = name.ifBlank { label?.name ?: key },
+                    avatarUrl = avatarUrl.ifBlank { label?.avatarUrl.orEmpty() }
+                )
             )
         }
+        loadChannel()
     }
 
-    fun togglePlayPause() {
-        if (player.isPlaying) player.pause() else player.play()
-    }
-
-    fun seekByMs(deltaMs: Long) {
-        val dur = player.duration.coerceAtLeast(0L)
-        val target = (player.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
-        player.seekTo(target)
-    }
-
-    fun handleExternalYouTubeUrl(url: String) {
-        val settings = _uiState.value.settings
-        val isShortLink = url.contains("/shorts/", ignoreCase = true)
-        val vid = Formatters.extractVideoIdFromUrl(url) ?: return
-
-        if (isShortLink && settings.enableRemoveShorts) {
-            if (settings.shortsRedirectMode == "home") {
-                _uiState.update { it.copy(selectedTab = MainTab.HOME, isWatchExpanded = false) }
-                showNotice("Shorts-Link blockiert → Startseite geöffnet.")
-                return
-            }
-        }
-        openVideo(vid)
-    }
-
-    fun copyTranscriptToClipboard() {
-        val detail = _uiState.value.videoDetail ?: return
-        if (_uiState.value.transcriptBusy) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(transcriptBusy = true) }
-            val result = transcriptFormatter.fetchAndFormatForAI(
-                detail = detail,
-                includeTimestamps = _uiState.value.settings.transcriptIncludeTimestamps
-            )
-            _uiState.update { it.copy(transcriptBusy = false) }
-            if (result == null) {
-                showNotice("Für dieses Video ist kein Transkript / Untertitel verfügbar.")
-            } else {
-                val (markdown, words) = result
-                val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("YouTube Transkript", markdown))
-                showNotice("Transkript kopiert (${Formatters.formatExactNumber(words.toLong())} Wörter)")
+    fun loadChannel() {
+        val key = state.channelPage?.key ?: return
+        channelCursor = null
+        updateChannel { it.copy(loading = true, error = null, liveTab = false) }
+        launchChannel {
+            val page = youTube.openChannel(key)
+            channelCursor = page.cursor
+            channelTabs = page.tabs
+            updateChannel {
+                it.copy(
+                    name = page.header.name,
+                    avatarUrl = page.header.avatarUrl.ifBlank { it.avatarUrl },
+                    header = page.header,
+                    videos = visibleOnly(page.videos),
+                    loading = false,
+                    hasMore = page.cursor != null
+                )
             }
         }
     }
 
-    fun setPlaybackSpeed(speed: Float) {
-        app.playerController.setSpeed(speed)
-        _uiState.update { it.copy(playbackSpeed = speed) }
+    fun selectChannelTab(live: Boolean) {
+        val header: ChannelHeader = state.channelPage?.header ?: return
+        val tab = channelTabs[if (live) ChannelTabs.LIVESTREAMS else ChannelTabs.VIDEOS] ?: return
+        channelCursor = null
+        updateChannel { it.copy(liveTab = live, videos = emptyList(), loading = true, hasMore = false, error = null) }
+        launchChannel {
+            val (videos, cursor) = youTube.openChannelTab(tab, header)
+            channelCursor = cursor
+            updateChannel { it.copy(videos = visibleOnly(videos), loading = false, hasMore = cursor != null) }
+        }
     }
 
-    fun addBlacklistChannel(raw: String) {
-        val target = raw.trim()
-        if (target.isEmpty()) return
-        val cur = storage.loadBlacklistChannels()
-        if (cur.any { it.equals(target, ignoreCase = true) }) return
-        val next = cur + target
-        storage.saveBlacklistChannels(next)
-        _uiState.update { it.copy(blacklistChannels = next) }
-        recomputeHomeFeedView()
-        showNotice(
-            message = "Kanal \"$target\" blockiert",
-            actionLabel = "Rückgängig",
-            onAction = { removeBlacklistChannel(target) }
-        )
+    fun loadMoreChannelVideos() {
+        val page = state.channelPage ?: return
+        val header = page.header ?: return
+        val cursor = channelCursor ?: return
+        if (page.loading || page.loadingMore) return
+        updateChannel { it.copy(loadingMore = true, error = null) }
+        launchChannel {
+            val (videos, next) = youTube.moreChannelVideos(cursor, header)
+            channelCursor = next
+            updateChannel {
+                it.copy(
+                    videos = (it.videos + visibleOnly(videos)).distinctBy { v -> v.videoId },
+                    loadingMore = false,
+                    hasMore = next != null
+                )
+            }
+        }
     }
 
-    fun removeBlacklistChannel(value: String) {
-        val next = storage.loadBlacklistChannels().filterNot { it.equals(value, ignoreCase = true) }
-        storage.saveBlacklistChannels(next)
-        _uiState.update { it.copy(blacklistChannels = next) }
-        recomputeHomeFeedView()
+    private fun launchChannel(block: suspend () -> Unit) {
+        channelJob?.cancel()
+        channelJob = viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateChannel { it.copy(loading = false, loadingMore = false, error = ErrorMessages.describe(e)) }
+            }
+        }
     }
 
-    fun addBlacklistKeyword(raw: String) {
-        val target = raw.trim()
-        if (target.isEmpty()) return
-        val cur = storage.loadBlacklistKeywords()
-        if (cur.any { it.equals(target, ignoreCase = true) }) return
-        val next = cur + target
-        storage.saveBlacklistKeywords(next)
-        _uiState.update { it.copy(blacklistKeywords = next) }
-        recomputeHomeFeedView()
+    private fun updateChannel(change: (ChannelPageState) -> ChannelPageState) =
+        mutableState.update { it.copy(channelPage = it.channelPage?.let(change)) }
+
+    fun closeChannel() {
+        channelJob?.cancel()
+        mutableState.update { it.copy(channelPage = null) }
     }
 
-    fun removeBlacklistKeyword(value: String) {
-        val next = storage.loadBlacklistKeywords().filterNot { it.equals(value, ignoreCase = true) }
-        storage.saveBlacklistKeywords(next)
-        _uiState.update { it.copy(blacklistKeywords = next) }
-        recomputeHomeFeedView()
+    // --- Bibliothek ---
+    fun openLibrary(section: LibrarySection) {
+        selectTab(MainTab.LIBRARY)
+        mutableState.update { it.copy(librarySection = section) }
     }
 
+    fun selectLibrarySection(section: LibrarySection) =
+        mutableState.update { it.copy(librarySection = section, openPlaylistId = null) }
+
+    fun openPlaylist(id: String?) = mutableState.update { it.copy(openPlaylistId = id) }
+
+    fun toggleWatchLater(video: VideoCardItem) {
+        if (library.value.isInWatchLater(video.videoId)) {
+            changeLibrary("Aus „Später ansehen“ entfernt") { it.removeFromWatchLater(video.videoId) }
+        } else {
+            changeLibrary("Für später gemerkt") { it.addToWatchLater(video) }
+        }
+    }
+
+    fun removeFromHistory(videoId: String) =
+        changeLibrary("Aus dem Verlauf entfernt") { it.removeFromHistory(videoId) }
+
+    fun clearHistory() = changeLibrary("Verlauf gelöscht") { it.copy(history = emptyList()) }
+
+    fun createPlaylist(name: String, first: VideoCardItem? = null) {
+        if (name.isBlank()) return
+        libraryRepo.update {
+            it.createPlaylist(UUID.randomUUID().toString(), name, System.currentTimeMillis(), first)
+        }
+        showNotice("Playlist „${name.trim()}“ angelegt")
+    }
+
+    fun renamePlaylist(id: String, name: String) = libraryRepo.update { it.renamePlaylist(id, name) }
+
+    fun deletePlaylist(id: String) {
+        openPlaylist(null)
+        changeLibrary("Playlist gelöscht") { it.deletePlaylist(id) }
+    }
+
+    fun addToPlaylist(id: String, video: VideoCardItem) {
+        val name = library.value.playlists.firstOrNull { it.id == id }?.name ?: return
+        changeLibrary("In „$name“ gespeichert") { it.addToPlaylist(id, video) }
+    }
+
+    fun removeFromPlaylist(id: String, videoId: String) =
+        changeLibrary("Aus der Playlist entfernt") { it.removeFromPlaylist(id, videoId) }
+
+    /** Änderung mit „Rückgängig“. Der Verlauf des gerade laufenden Videos wird vom Player ohnehin gleich neu geschrieben. */
+    private fun changeLibrary(message: String, change: (LibraryData) -> LibraryData) {
+        val before = library.value
+        libraryRepo.update(change)
+        showNotice(message, "Rückgängig") { libraryRepo.update { before } }
+    }
+
+    // --- ⋮-Menü ---
+    fun openMenu(video: VideoCardItem, source: MenuSource = MenuSource.Default) =
+        mutableState.update { it.copy(menu = VideoMenu(video, source)) }
+
+    fun closeMenu() = mutableState.update { it.copy(menu = null) }
+
+    fun pickPlaylistFor(video: VideoCardItem?) = mutableState.update { it.copy(playlistPickerFor = video) }
+
+    // --- Blacklist ---
+    fun blockChannel(value: String) {
+        val before = state.blacklistChannels
+        val target = value.trim()
+        if (target.isEmpty() || before.any { it.equals(target, ignoreCase = true) }) return
+        saveBlacklist(channels = before + target)
+        showNotice("Kanal ausgeblendet", "Rückgängig") { saveBlacklist(channels = before) }
+    }
+
+    fun unblockChannel(value: String) = saveBlacklist(channels = state.blacklistChannels - value)
+
+    fun blockKeyword(value: String) {
+        val target = value.trim()
+        if (target.isEmpty() || state.blacklistKeywords.any { it.equals(target, ignoreCase = true) }) return
+        saveBlacklist(keywords = state.blacklistKeywords + target)
+    }
+
+    fun unblockKeyword(value: String) = saveBlacklist(keywords = state.blacklistKeywords - value)
+
+    private fun saveBlacklist(
+        channels: List<String> = state.blacklistChannels,
+        keywords: List<String> = state.blacklistKeywords
+    ) {
+        storage.saveBlacklistChannels(channels)
+        storage.saveBlacklistKeywords(keywords)
+        mutableState.update {
+            it.copy(
+                blacklistChannels = channels,
+                blacklistKeywords = keywords
+            )
+        }
+        publishWishChannels()
+        publishAllFeeds()
+        updateSearch { it.copy(videos = visibleOnly(it.videos)) }
+        updateChannel { it.copy(videos = visibleOnly(it.videos)) }
+    }
+
+    // --- Einstellungen & Backup ---
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val updated = transform(_uiState.value.settings)
+        val updated = transform(state.settings)
         storage.saveSettings(updated)
-        _uiState.update { it.copy(settings = updated) }
-        recomputeInfusionView()
-        recomputeHomeFeedView()
+        mutableState.update { it.copy(settings = updated) }
+        publishWishChannels()
+        publishAllFeeds()
     }
 
-    fun exportBackupJson(): String = storage.exportBackupJson()
+    fun resetSettings() {
+        val before = state.settings
+        updateSettings { AppSettings() }
+        showNotice("Einstellungen zurückgesetzt", "Rückgängig") { updateSettings { before } }
+    }
+
+    fun exportBackupJson(): String = storage.exportBackupJson(library.value)
 
     fun importBackupJson(raw: String) {
         runCatching { storage.importBackupJson(raw) }
-            .onSuccess {
+            .onSuccess { backup ->
+                backup.library?.let { lib -> libraryRepo.update { lib } }
                 reloadLocalState()
-                refreshInfusionChannels(forceRefresh = true)
-                refreshHomeFeed(forceRefresh = true)
-                showNotice("Backup erfolgreich importiert!")
+                refreshWishChannels(force = true)
+                markStale(Feeds.LOCAL_SUBS)
+                loadFeed(state.activeHomeFeed, force = true)
+                showNotice("Backup eingespielt")
             }
-            .onFailure {
-                showNotice("Fehler beim Import: Ungültige JSON-Datei.")
-            }
+            .onFailure { showNotice("Das ist keine gültige Backup-Datei.") }
     }
 
-    fun resetSettingsOnly() {
-        storage.saveSettings(AppSettings())
-        reloadLocalState()
-        showNotice("Einstellungen auf Standard zurückgesetzt.")
-    }
+    // --- Hinweise ---
+    fun showNotice(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) =
+        mutableState.update { it.copy(snackbar = SnackbarNotice(message, actionLabel, onAction)) }
 
-    fun consumeNotice() {
-        _uiState.update { it.copy(snackbar = null) }
-    }
-
-    private fun showNotice(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
-        _uiState.update { it.copy(snackbar = SnackbarNotice(message, actionLabel, onAction)) }
-    }
-
-    private fun isCardBlacklisted(
-        card: VideoCardItem,
-        settings: AppSettings,
-        blChannels: List<String>,
-        blKeywords: List<String>
-    ): Boolean {
-        if (!settings.enableBlacklist) return false
-        val chName = card.channelName.lowercase()
-        val chKey = card.channelKey.lowercase()
-        if (blChannels.any { it.equals(chName, true) || it.equals(chKey, true) }) return true
-        val titleLower = card.title.lowercase()
-        if (blKeywords.any { it.isNotBlank() && titleLower.contains(it.lowercase()) }) return true
-        return false
-    }
+    fun consumeNotice(notice: SnackbarNotice) =
+        mutableState.update { if (it.snackbar === notice) it.copy(snackbar = null) else it }
 }

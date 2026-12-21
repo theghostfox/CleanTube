@@ -1,5 +1,6 @@
 package de.cleantube.app.model
 
+import de.cleantube.app.util.Formatters
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -64,7 +65,11 @@ data class AppSettings(
     val sbCategories: SponsorBlockCategories = SponsorBlockCategories(),
 
     // Android-spezifisch (abwärtskompatibel durch Default)
-    val defaultHomeTab: String = "auto"            // "auto" | "local_subs" | "trending"
+    val defaultHomeTab: String = "auto",           // "auto" | "local_subs" | "trending"
+    val compactFeed: Boolean = true,
+    val enableHistory: Boolean = true,
+    val enableResume: Boolean = true,
+    val enableAutoplay: Boolean = false
 )
 
 @Serializable
@@ -76,14 +81,43 @@ data class BackupPayload(
     val watchedIds: List<String> = emptyList(),
     val blacklistChannels: List<String> = emptyList(),
     val blacklistKeywords: List<String> = emptyList(),
-    val localSubscriptions: List<String> = emptyList()
+    val localSubscriptions: List<String> = emptyList(),
+    // Nur Android: fehlt in Backups des Userscripts und älterer App-Versionen
+    val library: LibraryData? = null
+)
+
+/** Ein Eintrag im Verlauf samt letzter Wiedergabeposition. */
+@Serializable
+data class HistoryEntry(
+    val video: VideoCardItem,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val watchedAt: Long = 0L
+)
+
+@Serializable
+data class Playlist(
+    val id: String,
+    val name: String,
+    val videos: List<VideoCardItem> = emptyList(),
+    val createdAt: Long = 0L
+)
+
+@Serializable
+data class LibraryData(
+    val history: List<HistoryEntry> = emptyList(),
+    val watchLater: List<VideoCardItem> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+    val searchHistory: List<String> = emptyList()
 )
 
 @Serializable
 data class CachedChannelEntry(
     val ts: Long,
     val channelName: String,
-    val videos: List<VideoCardItem>
+    val videos: List<VideoCardItem>,
+    val channelId: String = "",
+    val avatarUrl: String = ""
 )
 
 @Serializable
@@ -161,7 +195,48 @@ data class VideoDetail(
     val selectedVideoStream: VideoStreamOption?,
     val selectedAudioStream: AudioStreamOption?,
     val subtitles: List<SubtitleOption>,
-    val relatedVideos: List<VideoCardItem>
+    val relatedVideos: List<VideoCardItem>,
+    val chapters: List<Chapter> = emptyList()
+) {
+    fun toCard(): VideoCardItem = VideoCardItem(
+        videoId = videoId,
+        title = title,
+        thumbnailUrl = thumbnailUrl,
+        durationSec = durationSec,
+        durationText = if (durationSec > 0) Formatters.formatDurationHMS(durationSec) else "",
+        viewCountText = if (viewCount >= 0) "${Formatters.formatCompactCount(viewCount)} Aufrufe" else "",
+        relativePublishedText = relativeUploadDate,
+        exactDateIso = exactDateIso,
+        channelKey = channelKey,
+        channelName = channelName,
+        channelAvatarUrl = channelAvatarUrl,
+        channelUrl = channelUrl
+    )
+}
+
+data class Chapter(
+    val title: String,
+    val startSec: Long
+)
+
+/** Kanal-Treffer in der Suche. */
+data class ChannelCardItem(
+    val key: String,
+    val name: String,
+    val avatarUrl: String,
+    val subscriberCount: Long
+)
+
+data class ChannelHeader(
+    val key: String,
+    val channelId: String,
+    val name: String,
+    val avatarUrl: String,
+    val bannerUrl: String,
+    val subscriberCount: Long,
+    val description: String,
+    val url: String,
+    val hasLiveTab: Boolean
 )
 
 data class CommentItem(

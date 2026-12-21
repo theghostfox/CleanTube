@@ -2,19 +2,10 @@ package de.cleantube.app.ui
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,967 +13,484 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.ClosedCaptionOff
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ThumbDown
-import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.ui.PlayerView
+import de.cleantube.app.data.isInWatchLater
+import de.cleantube.app.model.LibraryData
+import de.cleantube.app.model.VideoDetail
+import de.cleantube.app.util.Chapters
 import de.cleantube.app.util.Formatters
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private sealed interface WatchSheet {
+    data class Settings(val tab: PlayerSheetTab) : WatchSheet
+    data object Comments : WatchSheet
+    data object ChapterList : WatchSheet
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WatchScreen(
     state: CleanTubeUiState,
+    watchState: WatchState,
+    library: LibraryData,
     viewModel: CleanTubeViewModel,
-    onMinimize: () -> Unit,
     onEnterPip: () -> Unit
 ) {
-    BackHandler {
-        if (state.isFullscreen) {
-            viewModel.setFullscreen(false)
-        } else {
-            onMinimize()
-        }
-    }
+    val watch = viewModel.watch
+    val leave = { if (watchState.fullscreen) watch.setFullscreen(false) else watch.minimize() }
+    BackHandler(onBack = leave)
 
-    var showSettingsSheet by remember { mutableStateOf(false) }
-    var settingsSheetInitialTab by remember { mutableStateOf("quality") }
+    var sheet by remember { mutableStateOf<WatchSheet?>(null) }
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val sidebar = landscape && !watchState.fullscreen && state.settings.enableSidebarComments &&
+        watchState.showLandscapeComments
 
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val showSidebarComments = !state.isFullscreen &&
-        isLandscape &&
-        state.settings.enableSidebarComments &&
-        state.showLandscapeComments
+    @Composable
+    fun player(modifier: Modifier) = PlayerArea(
+        state = state,
+        watchState = watchState,
+        watch = watch,
+        isLandscape = landscape || watchState.fullscreen,
+        modifier = modifier,
+        onMinimize = leave,
+        onEnterPip = onEnterPip,
+        onOpenSettings = { sheet = WatchSheet.Settings(it) }
+    )
 
-    if (state.isFullscreen) {
-        SeamlessVideoPlayer(
-            state = state,
-            viewModel = viewModel,
-            isLandscape = true,
-            isFullscreen = true,
-            modifier = Modifier.fillMaxSize(),
-            onMinimize = { viewModel.setFullscreen(false) },
-            onEnterPip = onEnterPip,
-            onOpenSettings = { tab ->
-                settingsSheetInitialTab = tab
-                showSettingsSheet = true
-            }
-        )
-    } else if (showSidebarComments) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            SeamlessVideoPlayer(
-                state = state,
-                viewModel = viewModel,
-                isLandscape = true,
-                isFullscreen = false,
-                modifier = Modifier.weight(1.65f).fillMaxHeight(),
-                onMinimize = onMinimize,
-                onEnterPip = onEnterPip,
-                onOpenSettings = { tab ->
-                    settingsSheetInitialTab = tab
-                    showSettingsSheet = true
-                }
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Kommentare (${state.comments.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = { viewModel.toggleLandscapeComments() }) {
-                        Icon(Icons.Default.Close, contentDescription = "Kommentare ausblenden")
+    when {
+        watchState.fullscreen || (landscape && !sidebar) -> player(Modifier.fillMaxSize())
+        sidebar -> Row(Modifier.fillMaxSize()) {
+            player(Modifier.weight(1.65f).fillMaxHeight())
+            Column(Modifier.weight(1f).fillMaxHeight().background(Palette.Card)) {
+                SectionHeader("Kommentare") {
+                    IconButton(onClick = watch::toggleLandscapeComments) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Kommentare ausblenden")
                     }
                 }
-                HorizontalDivider(Modifier.padding(bottom = 6.dp))
-                CommentsList(state = state)
+                CommentsList(watchState, watch)
             }
         }
-    } else {
-        Column(modifier = Modifier.fillMaxSize()) {
-            SeamlessVideoPlayer(
-                state = state,
-                viewModel = viewModel,
-                isLandscape = isLandscape,
-                isFullscreen = false,
-                modifier = if (isLandscape) {
-                    Modifier.fillMaxWidth().weight(1f)
-                } else {
-                    Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                },
-                onMinimize = onMinimize,
-                onEnterPip = onEnterPip,
-                onOpenSettings = { tab ->
-                    settingsSheetInitialTab = tab
-                    showSettingsSheet = true
-                }
-            )
-            if (!isLandscape) {
-                VideoMetaSection(state, viewModel, includeComments = true)
-            }
+        else -> Column(Modifier.fillMaxSize()) {
+            player(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            VideoPage(state, watchState, library, viewModel) { sheet = it }
         }
     }
 
-    if (showSettingsSheet) {
+    sheet?.let { open ->
         ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
+            onDismissRequest = { sheet = null },
+            containerColor = Palette.Card,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = open !is WatchSheet.Comments)
         ) {
-            PlayerSettingsSheetContent(
-                state = state,
-                viewModel = viewModel,
-                initialTab = settingsSheetInitialTab,
-                onClose = { showSettingsSheet = false }
-            )
+            when (open) {
+                is WatchSheet.Settings -> PlayerSettingsSheet(watchState, watch, open.tab) { sheet = null }
+                WatchSheet.Comments -> Column(Modifier.navigationBarsPadding()) {
+                    SheetTitle(commentsTitle(watchState))
+                    CommentsList(watchState, watch)
+                }
+                WatchSheet.ChapterList -> {
+                    val chapters = watchState.detail?.chapters.orEmpty()
+                    ChaptersSheet(chapters, Chapters.indexAt(chapters, watch.playback.value.positionMs)) {
+                        watch.seekTo(it.startSec * 1000L)
+                        sheet = null
+                    }
+                }
+            }
         }
     }
 }
 
+private fun commentsTitle(state: WatchState) =
+    if (state.commentCount > 0) "Kommentare · ${Formatters.formatExactNumber(state.commentCount.toLong())}" else "Kommentare"
+
 @Composable
-private fun SeamlessVideoPlayer(
+private fun VideoPage(
     state: CleanTubeUiState,
+    watchState: WatchState,
+    library: LibraryData,
     viewModel: CleanTubeViewModel,
-    isLandscape: Boolean,
-    isFullscreen: Boolean,
-    modifier: Modifier,
-    onMinimize: () -> Unit,
-    onEnterPip: () -> Unit,
-    onOpenSettings: (String) -> Unit
+    openSheet: (WatchSheet) -> Unit
 ) {
-    var controlsVisible by remember { mutableStateOf(true) }
-    var seekFeedback by remember { mutableStateOf<String?>(null) }
-    var dragFraction by remember(state.activeVideoId) { mutableStateOf<Float?>(null) }
-    var playerWidthPx by remember { mutableStateOf(1) }
+    val watch = viewModel.watch
+    val detail = watchState.detail
+    val list = rememberLazyListState()
+    // Beim Wechsel zum nächsten Video wieder oben anfangen
+    LaunchedEffect(watchState.videoId) { list.scrollToItem(0) }
 
-    LaunchedEffect(controlsVisible, state.isPlaying, dragFraction) {
-        if (controlsVisible && state.isPlaying && dragFraction == null) {
-            delay(3500)
-            controlsVisible = false
+    LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
+        if (watchState.error != null) {
+            item(key = "error") { ErrorBox(watchState.error, watch::retry) }
         }
-    }
-
-    LaunchedEffect(seekFeedback) {
-        if (seekFeedback != null) {
-            delay(750)
-            seekFeedback = null
+        if (detail == null) {
+            // Titel ist aus der Liste schon bekannt – kein leerer Bildschirm beim Laden
+            watchState.card?.let { card ->
+                item(key = "preview") {
+                    Column(Modifier.padding(horizontal = ScreenPadding, vertical = 14.dp)) {
+                        Text(card.title, style = MaterialTheme.typography.titleLarge)
+                        MetaText(videoMeta(card, state.settings.enableExactUploadDate), Modifier.padding(top = 5.dp))
+                    }
+                }
+            }
+        } else {
+            item(key = "title") { TitleBlock(detail, state, watchState) }
+            item(key = "channel") { ChannelBlock(detail, state, viewModel) }
+            item(key = "actions") { ActionPills(detail, state, watchState, library, viewModel, openSheet) }
+            if (detail.chapters.isNotEmpty()) {
+                item(key = "chapters") { ChapterCard(detail, watch) { openSheet(WatchSheet.ChapterList) } }
+            }
+            item(key = "comments") { CommentsCard(watchState) { openSheet(WatchSheet.Comments) } }
+            if (detail.description.isNotBlank()) {
+                item(key = "description") { DescriptionCard(detail) }
+            }
         }
-    }
 
-    Box(
-        modifier = modifier
-            .background(Color.Black)
-            .onSizeChanged { playerWidthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { controlsVisible = !controlsVisible },
-                    onDoubleTap = { offset ->
-                        val isLeft = offset.x < playerWidthPx * 0.4f
-                        val isRight = offset.x > playerWidthPx * 0.6f
-                        when {
-                            isLeft -> {
-                                viewModel.seekByMs(-10_000L)
-                                seekFeedback = "-10s"
-                            }
-                            isRight -> {
-                                viewModel.seekByMs(10_000L)
-                                seekFeedback = "+10s"
-                            }
-                            else -> viewModel.togglePlayPause()
+        if (watchState.queue.isNotEmpty() || detail?.relatedVideos?.isNotEmpty() == true) {
+            item(key = "nextTitle") {
+                SectionHeader("Als Nächstes", Modifier.padding(top = 8.dp)) {
+                    AutoplayToggle(state.settings.enableAutoplay) { on ->
+                        viewModel.updateSettings { it.copy(enableAutoplay = on) }
+                    }
+                }
+            }
+        }
+        if (watchState.queue.isNotEmpty()) {
+            item(key = "queueTitle") {
+                MetaText(
+                    "Warteschlange · läuft immer automatisch weiter",
+                    Modifier.padding(horizontal = ScreenPadding, vertical = 4.dp)
+                )
+            }
+            items(watchState.queue, key = { "q_${it.videoId}" }) { video ->
+                VideoRow(
+                    video = video,
+                    exactDate = state.settings.enableExactUploadDate,
+                    progress = library.progressOf(video.videoId),
+                    onClick = { viewModel.openVideo(video) },
+                    onMenu = { viewModel.openMenu(video) },
+                    trailing = {
+                        IconButton(onClick = { watch.removeFromQueue(video.videoId) }, modifier = Modifier.size(44.dp)) {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Aus der Warteschlange entfernen",
+                                tint = Palette.Muted,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 )
             }
-    ) {
-        // Reines Video + natives ExoPlayer-SubtitleView (ohne klobige Doppel-Steuerung)
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = viewModel.player
-                    useController = false
-                    keepScreenOn = true
+            if (detail?.relatedVideos?.isNotEmpty() == true) {
+                item(key = "relatedTitle") {
+                    MetaText("Vorschläge", Modifier.padding(start = ScreenPadding, top = 12.dp, bottom = 4.dp))
                 }
-            },
-            update = { pv -> pv.player = viewModel.player },
-            modifier = Modifier.fillMaxSize()
+            }
+        }
+        items(detail?.relatedVideos.orEmpty(), key = { "r_${it.videoId}" }) { video ->
+            VideoRow(
+                video = video,
+                exactDate = state.settings.enableExactUploadDate,
+                progress = library.progressOf(video.videoId),
+                onClick = { viewModel.openVideo(video) },
+                onMenu = { viewModel.openMenu(video) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TitleBlock(detail: VideoDetail, state: CleanTubeUiState, watchState: WatchState) {
+    val date = (if (state.settings.enableExactUploadDate) Formatters.formatIsoShort(detail.exactDateIso) else null)
+        ?: detail.relativeUploadDate
+    val quality = if (watchState.audioOnly) "Nur Audio" else watchState.selectedVideoStream?.label ?: detail.stream.qualityLabel
+    val track = watchState.selectedAudioStream?.label?.takeIf { detail.availableAudioStreams.size > 1 }
+    Column(Modifier.padding(start = ScreenPadding, end = ScreenPadding, top = 14.dp)) {
+        Text(detail.title, style = MaterialTheme.typography.titleLarge)
+        MetaText(
+            listOfNotNull(
+                detail.viewCount.takeIf { it >= 0 }?.let { "${Formatters.formatCompactCount(it)} Aufrufe" },
+                date.ifBlank { null }, quality, track
+            ).joinToString(" · "),
+            Modifier.padding(top = 5.dp)
         )
-
-        // Kurz-Feedback für Double-Tap-Seek
-        if (seekFeedback != null) {
-            Surface(
-                color = Color(0xAA000000),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                Text(
-                    text = seekFeedback.orEmpty(),
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-        }
-
-        if (state.videoLoading || state.isBuffering) {
-            CircularProgressIndicator(
-                color = Color.White,
-                modifier = Modifier.align(Alignment.Center).size(40.dp)
-            )
-        }
-
-        // Seamless Player-Overlay (oben, Mitte, unten)
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color(0xAA000000),
-                            0.28f to Color(0x33000000),
-                            0.72f to Color(0x33000000),
-                            1.0f to Color(0xCC000000)
-                        )
-                    )
-            ) {
-                // Obere Leiste: Minimieren, Titel (Vollbild), CC, PiP, Einstellungen
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onMinimize) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = if (isFullscreen) "Vollbild beenden" else "Minimieren",
-                            tint = Color.White
-                        )
-                    }
-                    if (isFullscreen) {
-                        Text(
-                            text = state.videoDetail?.title.orEmpty(),
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-
-                    // Untertitel-Schnelltaste (CC)
-                    IconButton(onClick = { viewModel.toggleSubtitlesQuick() }) {
-                        Icon(
-                            imageVector = if (state.selectedSubtitle != null) {
-                                Icons.Default.ClosedCaption
-                            } else {
-                                Icons.Default.ClosedCaptionOff
-                            },
-                            contentDescription = "Untertitel",
-                            tint = if (state.selectedSubtitle != null) Color(0xFF3EA6FF) else Color.White
-                        )
-                    }
-
-                    // Bild-in-Bild (PiP)
-                    IconButton(onClick = onEnterPip) {
-                        Icon(
-                            imageVector = Icons.Default.PictureInPictureAlt,
-                            contentDescription = "Bild-in-Bild",
-                            tint = Color.White
-                        )
-                    }
-
-                    // Video-Einstellungen (Qualität, Audio, Untertitel, Geschwindigkeit)
-                    IconButton(onClick = { onOpenSettings("quality") }) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Video-Einstellungen",
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                // Zentrale Play / Pause / ±10s Steuerung
-                if (!state.videoLoading && !state.isBuffering) {
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { viewModel.seekByMs(-10_000L) }) {
-                            Icon(
-                                imageVector = Icons.Default.Replay10,
-                                contentDescription = "10s zurück",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.togglePlayPause() },
-                            modifier = Modifier
-                                .size(58.dp)
-                                .background(Color(0x66000000), CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (state.isPlaying) "Pause" else "Abspielen",
-                                tint = Color.White,
-                                modifier = Modifier.size(38.dp)
-                            )
-                        }
-                        IconButton(onClick = { viewModel.seekByMs(10_000L) }) {
-                            Icon(
-                                imageVector = Icons.Default.Forward10,
-                                contentDescription = "10s vor",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Untere Leiste: Zeiten + reale Restzeit/Enduhrzeit + Speed-Pill + Kommentare-Toggle + Vollbild + Seekbar mit SponsorBlock
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    val durMs = state.durationMs.coerceAtLeast(0L)
-                    val shownPosMs = if (dragFraction != null && durMs > 0L) {
-                        (dragFraction!! * durMs).toLong()
-                    } else {
-                        state.positionMs
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (durMs > 0L) {
-                                val elapsed = Formatters.formatDurationHMS(shownPosMs / 1000L)
-                                val total = Formatters.formatDurationHMS(durMs / 1000L)
-                                Text(
-                                    text = "$elapsed / $total",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                                if (state.settings.enableRemainingTime) {
-                                    val remText = Formatters.formatRemainingWithEndClock(
-                                        remainingMs = (durMs - shownPosMs).coerceAtLeast(0L),
-                                        playbackSpeed = state.playbackSpeed
-                                    )
-                                    Text(
-                                        text = "  ·  $remText",
-                                        color = Color(0xCCFFFFFF),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = if (state.videoDetail?.stream?.isLive == true) "● LIVE" else "",
-                                    color = Color(0xFFFF4E45),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        // Nahtlose, kompakte Geschwindigkeits-Pill (tippen öffnet Speed-Auswahl)
-                        val speedLabel = if (kotlin.math.abs(state.playbackSpeed - 1f) < 0.01f) {
-                            "1x"
-                        } else {
-                            "${String.format(java.util.Locale.GERMANY, "%.2f", state.playbackSpeed).trimEnd('0').trimEnd(',')}x"
-                        }
-                        Surface(
-                            color = if (kotlin.math.abs(state.playbackSpeed - 1f) > 0.01f) {
-                                Color(0x443EA6FF)
-                            } else {
-                                Color(0x44FFFFFF)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .clickable { onOpenSettings("speed") }
-                                .padding(end = 4.dp)
-                        ) {
-                            Text(
-                                text = speedLabel,
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        // Im Querformat (außerhalb Vollbild): Kommentare-Seitenleiste ein-/ausblenden
-                        if (isLandscape && !isFullscreen && state.settings.enableSidebarComments) {
-                            IconButton(
-                                onClick = { viewModel.toggleLandscapeComments() },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Forum,
-                                    contentDescription = "Kommentare umschalten",
-                                    tint = if (state.showLandscapeComments) Color(0xFF3EA6FF) else Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
-                        // Vollbild-Toggle
-                        IconButton(
-                            onClick = { viewModel.toggleFullscreen() },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                contentDescription = if (isFullscreen) "Vollbild beenden" else "Vollbild",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-
-                    // Integrierte schlanke Seekbar mit SponsorBlock-Segmenten direkt in der Leiste
-                    if (durMs > 0L) {
-                        Spacer(Modifier.height(2.dp))
-                        IntegratedSponsorSeekBar(
-                            progress = dragFraction ?: (state.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
-                            durationSec = durMs / 1000.0,
-                            segments = if (state.settings.enableSponsorBlock) state.sponsorSegments else emptyList(),
-                            onScrub = { frac -> dragFraction = frac },
-                            onScrubFinished = { frac ->
-                                dragFraction = null
-                                viewModel.player.seekTo((frac * durMs).toLong())
-                            }
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
 @Composable
-private fun IntegratedSponsorSeekBar(
-    progress: Float,
-    durationSec: Double,
-    segments: List<de.cleantube.app.model.SponsorSegment>,
-    onScrub: (Float) -> Unit,
-    onScrubFinished: (Float) -> Unit
-) {
-    var widthPx by remember { mutableStateOf(1f) }
-    var currentFrac by remember { mutableStateOf(progress) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(26.dp)
-            .onSizeChanged { widthPx = it.width.coerceAtLeast(1).toFloat() }
-            .pointerInput(durationSec) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / widthPx).coerceIn(0f, 1f)
-                    onScrubFinished(frac)
-                }
-            }
-            .pointerInput(durationSec) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        currentFrac = (offset.x / widthPx).coerceIn(0f, 1f)
-                        onScrub(currentFrac)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        currentFrac = (change.position.x / widthPx).coerceIn(0f, 1f)
-                        onScrub(currentFrac)
-                    },
-                    onDragEnd = { onScrubFinished(currentFrac) },
-                    onDragCancel = { onScrubFinished(currentFrac) }
-                )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(16.dp)) {
-            val trackH = 4.dp.toPx()
-            val y = (size.height - trackH) / 2f
-            val corner = CornerRadius(trackH / 2f, trackH / 2f)
-
-            // Hintergrund-Track
-            drawRoundRect(
-                color = Color(0x55FFFFFF),
-                topLeft = Offset(0f, y),
-                size = Size(size.width, trackH),
-                cornerRadius = corner
-            )
-
-            // Fortschritt
-            val progW = (size.width * progress.coerceIn(0f, 1f))
-            drawRoundRect(
-                color = Color(0xFFFF3333),
-                topLeft = Offset(0f, y),
-                size = Size(progW, trackH),
-                cornerRadius = corner
-            )
-
-            // SponsorBlock-Segmente direkt im Track
-            if (durationSec > 0.0) {
-                for (seg in segments) {
-                    val startFrac = (seg.startSec / durationSec).coerceIn(0.0, 1.0).toFloat()
-                    val endFrac = (seg.endSec / durationSec).coerceIn(startFrac.toDouble(), 1.0).toFloat()
-                    val segW = (size.width * (endFrac - startFrac)).coerceAtLeast(3.dp.toPx())
-                    drawRect(
-                        color = Color(Formatters.sbCategoryColorHex(seg.category)),
-                        topLeft = Offset(size.width * startFrac, y),
-                        size = Size(segW, trackH)
-                    )
-                }
-            }
-
-            // Thumb-Punkt
-            drawCircle(
-                color = Color.White,
-                radius = 6.dp.toPx(),
-                center = Offset(progW.coerceIn(6.dp.toPx(), size.width - 6.dp.toPx()), size.height / 2f)
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PlayerSettingsSheetContent(
-    state: CleanTubeUiState,
-    viewModel: CleanTubeViewModel,
-    initialTab: String,
-    onClose: () -> Unit
-) {
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
-    val detail = state.videoDetail
-    val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .verticalScroll(rememberScrollState())
-    ) {
-        Text(
-            text = "Video-Einstellungen",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 10.dp)
-        )
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(bottom = 12.dp)
-        ) {
-            FilterChip(
-                selected = activeTab == "quality",
-                onClick = { activeTab = "quality" },
-                label = { Text("Qualität (${state.selectedVideoStream?.label ?: "Auto"})") }
-            )
-            FilterChip(
-                selected = activeTab == "subtitles",
-                onClick = { activeTab = "subtitles" },
-                label = { Text("Untertitel (${state.selectedSubtitle?.languageTag?.uppercase() ?: "Aus"})") }
-            )
-            FilterChip(
-                selected = activeTab == "audio",
-                onClick = { activeTab = "audio" },
-                label = { Text("Audio") }
-            )
-            FilterChip(
-                selected = activeTab == "speed",
-                onClick = { activeTab = "speed" },
-                label = { Text("Tempo (${state.playbackSpeed}x)") }
-            )
-        }
-
-        HorizontalDivider(Modifier.padding(bottom = 10.dp))
-
-        when (activeTab) {
-            "quality" -> {
-                val streams = detail?.availableVideoStreams.orEmpty()
-                if (streams.isEmpty()) {
-                    Text("Keine manuellen Qualitätsstufen verfügbar (z. B. Livestream).", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    streams.forEach { opt ->
-                        val selected = state.selectedVideoStream?.id == opt.id
-                        SettingChoiceRow(
-                            label = opt.label,
-                            selected = selected,
-                            onClick = {
-                                viewModel.selectVideoStream(opt)
-                                onClose()
-                            }
-                        )
-                    }
-                }
-            }
-
-            "subtitles" -> {
-                SettingChoiceRow(
-                    label = "Aus",
-                    selected = state.selectedSubtitle == null,
-                    onClick = {
-                        viewModel.selectSubtitle(null)
-                        onClose()
-                    }
-                )
-                val subs = detail?.subtitles.orEmpty()
-                if (subs.isEmpty()) {
-                    Text(
-                        text = "Dieses Video bietet keine Untertitel.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                } else {
-                    subs.forEach { sub ->
-                        val selected = state.selectedSubtitle?.id == sub.id
-                        SettingChoiceRow(
-                            label = sub.displayName,
-                            selected = selected,
-                            onClick = {
-                                viewModel.selectSubtitle(sub)
-                                onClose()
-                            }
-                        )
-                    }
-                }
-            }
-
-            "audio" -> {
-                val audios = detail?.availableAudioStreams.orEmpty()
-                if (audios.isEmpty()) {
-                    Text("Nur Standard-Audiospur verfügbar.", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    audios.forEach { aud ->
-                        val selected = state.selectedAudioStream?.id == aud.id
-                        SettingChoiceRow(
-                            label = "${aud.label}${if (aud.bitrate > 0) " · ${aud.bitrate} kbps" else ""}",
-                            selected = selected,
-                            onClick = {
-                                viewModel.selectAudioStream(aud)
-                                onClose()
-                            }
-                        )
-                    }
-                }
-            }
-
-            "speed" -> {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    speeds.forEach { sp ->
-                        val label = "${String.format(java.util.Locale.GERMANY, "%.2f", sp).trimEnd('0').trimEnd(',')}x"
-                        FilterChip(
-                            selected = kotlin.math.abs(state.playbackSpeed - sp) < 0.02f,
-                            onClick = {
-                                viewModel.setPlaybackSpeed(sp)
-                                onClose()
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun SettingChoiceRow(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
+private fun ChannelBlock(detail: VideoDetail, state: CleanTubeUiState, viewModel: CleanTubeViewModel) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(start = 10.dp, end = ScreenPadding, top = 10.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-        )
-        if (selected) {
-            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        }
-    }
-}
-
-@Composable
-private fun VideoMetaSection(
-    state: CleanTubeUiState,
-    viewModel: CleanTubeViewModel,
-    includeComments: Boolean
-) {
-    val detail = state.videoDetail
-    if (state.videoError != null) {
-        Text(
-            text = "Fehler: ${state.videoError}",
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(16.dp)
-        )
-        return
-    }
-    if (detail == null) return
-
-    val isSavedInfusion = state.savedChannels.any { it.equals(detail.channelKey, ignoreCase = true) }
-    val isLocalSub = state.localSubscriptions.any { it.equals(detail.channelKey, ignoreCase = true) }
-    val dateStr = if (state.settings.enableExactUploadDate) {
-        Formatters.formatIsoShort(detail.exactDateIso) ?: detail.relativeUploadDate
-    } else {
-        detail.relativeUploadDate
-    }
-    val activeQuality = state.selectedVideoStream?.label ?: detail.stream.qualityLabel
-    val activeAudio = state.selectedAudioStream?.label ?: detail.stream.audioTrackLabel
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        item {
-            Text(
-                text = detail.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = listOf(
-                    "${Formatters.formatCompactCount(detail.viewCount)} Aufrufe",
-                    dateStr,
-                    "$activeQuality · $activeAudio"
-                ).filter { it.isNotBlank() }.joinToString(" • "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Kanal + Lokales Abo (NewPipe-Style) + Wunsch-Kanal "+ Startseite"
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = detail.channelName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(onClick = { viewModel.toggleLocalSubscription(detail.channelKey) }) {
-                    Text(if (isLocalSub) "✓ Abo" else "Abonnieren")
-                }
-                if (state.settings.enableChannelInfusion && state.settings.enableWatchPageChannelBtn) {
-                    OutlinedButton(onClick = { viewModel.toggleWatchChannelInfusion(detail.channelKey) }) {
-                        Text(if (isSavedInfusion) "✓ Pin" else "+ Pin")
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.ThumbUp, contentDescription = "Likes")
-                    Spacer(Modifier.width(4.dp))
-                    Text(Formatters.formatCompactCount(detail.likeCount), style = MaterialTheme.typography.labelLarge)
-                }
-                if (state.settings.enableRYD) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.ThumbDown, contentDescription = "Dislikes")
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = state.rydDislikes?.let { Formatters.formatCompactCount(it) } ?: "…",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (state.settings.enableTranscriptCopy) {
-                    OutlinedButton(
-                        enabled = !state.transcriptBusy,
-                        onClick = { viewModel.copyTranscriptToClipboard() }
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (state.transcriptBusy) "Lädt…" else "Transkript")
-                    }
-                }
-            }
-        }
-
-        if (detail.description.isNotBlank()) {
-            item {
-                HorizontalDivider()
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = detail.description.take(800),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        if (includeComments) {
-            item {
-                HorizontalDivider()
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (state.commentsLoading) "Lade Kommentare…" else "Kommentare (${state.comments.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            items(state.comments.take(30)) { c ->
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    Text(
-                        text = "${c.author} • ${c.dateText}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(text = c.text, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-
-        if (detail.relatedVideos.isNotEmpty()) {
-            item {
-                HorizontalDivider()
-                Spacer(Modifier.height(6.dp))
-                Text("Ähnliche Videos", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            }
-            items(detail.relatedVideos, key = { "rel_${it.videoId}" }) { rel ->
-                VideoCard(
-                    video = rel,
-                    exactDateEnabled = state.settings.enableExactUploadDate,
-                    showQuickBlockButton = state.settings.enableBlacklist && state.settings.enableBlacklistQuickBtn,
-                    onClick = { viewModel.openVideo(rel.videoId) },
-                    onQuickBlockChannel = {
-                        viewModel.addBlacklistChannel(rel.channelKey.ifBlank { rel.channelName })
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CommentsList(state: CleanTubeUiState) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(state.comments) { c ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { viewModel.openChannel(detail.channelKey, detail.channelName, detail.channelAvatarUrl) }
+                .padding(6.dp)
+        ) {
+            Avatar(detail.channelAvatarUrl, detail.channelName, 40.dp)
+            Spacer(Modifier.width(11.dp))
             Column {
                 Text(
-                    text = "${c.author} • ${c.dateText}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    detail.channelName,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Text(text = c.text, style = MaterialTheme.typography.bodySmall)
+                MetaText("Kanal ansehen")
             }
         }
+        SubscribeButton(state.isSubscribed(detail.channelKey)) { viewModel.toggleSubscription(detail.channelKey) }
+    }
+}
+
+@Composable
+private fun ActionPills(
+    detail: VideoDetail,
+    state: CleanTubeUiState,
+    watchState: WatchState,
+    library: LibraryData,
+    viewModel: CleanTubeViewModel,
+    openSheet: (WatchSheet) -> Unit
+) {
+    val context = LocalContext.current
+    val watch = viewModel.watch
+    val timer by watch.sleepTimer.collectAsState()
+    val card = remember(detail) { detail.toCard() }
+    val later = library.isInWatchLater(detail.videoId)
+    val pinned = state.isPinned(detail.channelKey)
+
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = ScreenPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(vertical = 14.dp)
+    ) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Palette.Chip)
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 14.dp)
+            ) {
+                CountLabel(Icons.Outlined.ThumbUp, "Likes", detail.likeCount.takeIf { it >= 0 })
+                if (state.settings.enableRYD) {
+                    Spacer(Modifier.width(14.dp))
+                    CountLabel(Icons.Outlined.ThumbDown, "Dislikes", watchState.dislikes)
+                }
+            }
+        }
+        item {
+            ActionPill(if (later) Icons.Filled.Schedule else Icons.Outlined.Schedule, "Später", later) {
+                viewModel.toggleWatchLater(card)
+            }
+        }
+        item { ActionPill(Icons.Outlined.Share, "Teilen") { shareVideo(context, detail.videoId, detail.title) } }
+        item { ActionPill(Icons.Outlined.Headphones, "Audio", watchState.audioOnly, watch::toggleAudioOnly) }
+        item {
+            ActionPill(Icons.Outlined.Bedtime, "Timer", timer != null) {
+                openSheet(WatchSheet.Settings(PlayerSheetTab.TIMER))
+            }
+        }
+        item { ActionPill(Icons.AutoMirrored.Outlined.PlaylistAdd, "Playlist") { viewModel.pickPlaylistFor(card) } }
+        if (state.settings.enableChannelInfusion && state.settings.enableWatchPageChannelBtn) {
+            item {
+                ActionPill(Icons.Outlined.PushPin, if (pinned) "Angepinnt" else "Kanal anpinnen", pinned) {
+                    viewModel.toggleWishChannel(detail.channelKey)
+                }
+            }
+        }
+        if (state.settings.enableTranscriptCopy) {
+            item {
+                ActionPill(
+                    Icons.Outlined.ContentCopy,
+                    if (watchState.transcriptBusy) "Lädt …" else "Transkript",
+                    onClick = watch::copyTranscript
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountLabel(icon: ImageVector, label: String, count: Long?) {
+    Icon(icon, contentDescription = label, modifier = Modifier.size(18.dp))
+    Spacer(Modifier.width(6.dp))
+    Text(count?.let(Formatters::formatCompactCount) ?: "–", style = MaterialTheme.typography.labelLarge)
+}
+
+@Composable
+private fun ActionPill(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
+    val content = if (active) Palette.Accent else Palette.Text
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Palette.Chip)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 40.dp)
+            .padding(start = 12.dp, end = 15.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = content)
+    }
+}
+
+@Composable
+private fun InfoCard(title: String, trailing: String, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .padding(horizontal = ScreenPadding, vertical = 5.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(15.dp))
+            .background(Palette.Card)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 13.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            MetaText(trailing)
+        }
+        content()
+    }
+}
+
+@Composable
+private fun ChapterCard(detail: VideoDetail, watch: WatchController, onOpen: () -> Unit) {
+    // Nur neu zeichnen, wenn das Kapitel wechselt – nicht bei jeder Positionsmeldung
+    val index by remember(detail) {
+        watch.playback.map { Chapters.indexAt(detail.chapters, it.positionMs) }.distinctUntilChanged()
+    }.collectAsState(Chapters.indexAt(detail.chapters, watch.playback.value.positionMs))
+    val current = detail.chapters[index.coerceAtMost(detail.chapters.lastIndex)]
+    InfoCard("Kapitel", "${index + 1} von ${detail.chapters.size}", onOpen) {
+        Text(
+            "${current.title} · ab ${Formatters.formatDurationHMS(current.startSec)}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.TextSoft,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun CommentsCard(watchState: WatchState, onOpen: () -> Unit) {
+    val count = watchState.commentCount.takeIf { it > 0 }?.let { Formatters.formatExactNumber(it.toLong()) }.orEmpty()
+    InfoCard("Kommentare", count, onOpen) {
+        Text(
+            text = when {
+                watchState.comments.isNotEmpty() -> watchState.comments.first().text
+                watchState.commentsLoading -> "Werden geladen …"
+                watchState.commentsError -> "Nicht geladen – zum Wiederholen antippen"
+                else -> "Keine Kommentare vorhanden"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.TextSoft,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun DescriptionCard(detail: VideoDetail) {
+    var expanded by rememberSaveable(detail.videoId) { mutableStateOf(false) }
+    val text = remember(detail) { withLinks(detail.description) }
+    InfoCard("Beschreibung", if (expanded) "Weniger" else "Mehr", { expanded = !expanded }) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.TextSoft,
+            maxLines = if (expanded) Int.MAX_VALUE else 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+}
+
+private fun withLinks(text: String): AnnotatedString = buildAnnotatedString {
+    val style = TextLinkStyles(SpanStyle(color = Palette.Accent))
+    var last = 0
+    Regex("""https?://[^\s<>"]+""").findAll(text).forEach { match ->
+        append(text.substring(last, match.range.first))
+        val url = match.value.trimEnd('.', ',', ')', ';')
+        withLink(LinkAnnotation.Url(url, style)) { append(url) }
+        last = match.range.first + url.length
+    }
+    append(text.substring(last))
+}
+
+@Composable
+private fun AutoplayToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(CircleShape)
+            .toggleable(value = on, role = Role.Switch, onValueChange = onChange)
+            .padding(start = 10.dp)
+    ) {
+        MetaText(if (on) "Autoplay an" else "Autoplay aus")
+        Switch(checked = on, onCheckedChange = null, modifier = Modifier.scale(0.72f))
     }
 }

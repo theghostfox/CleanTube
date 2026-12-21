@@ -39,31 +39,57 @@ jobs:
           echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
           echo "Using release tag: ${RELEASE_TAG}"
 
+      # Android installiert ein Update nur, wenn es mit demselben Schlüssel signiert ist wie die
+      # vorhandene App. Der feste Schlüssel liegt in den Repository-Secrets (siehe README).
       - name: Prepare Release Keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/release.keystore"
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            # Beim Einfügen rutschen leicht Zeilenumbrüche mit hinein
+            STORE_PW=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')
+            ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')
+            KEY_PW=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
+            KEY_PW="${KEY_PW:-$STORE_PW}"
+            if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE"; then
+              echo "::error::KEYSTORE_BASE64 ist kein gültiges Base64."
+              exit 1
+            fi
+            if [ -z "$STORE_PW" ] || [ -z "$ALIAS" ]; then
+              echo "::error::Es fehlen die Secrets KEYSTORE_PASSWORD und/oder KEY_ALIAS."
+              exit 1
+            fi
+            export STORE_PW
+            if ! keytool -list -keystore "$KEYSTORE" -storepass:env STORE_PW -alias "$ALIAS" > /dev/null 2>&1; then
+              echo "::error::Der Schlüssel lässt sich nicht öffnen. Passen KEYSTORE_PASSWORD und KEY_ALIAS zum Keystore?"
+              exit 1
+            fi
+            FIXED=true
           else
-            keytool -genkeypair -v \
-              -keystore "$RUNNER_TEMP/release.keystore" \
-              -alias cleantube \
+            echo "::warning::Keine Signatur-Secrets hinterlegt. Diese APK bekommt einen Wegwerf-Schlüssel und lässt sich nicht über eine vorhandene Installation installieren (siehe README)."
+            STORE_PW=cleantube; ALIAS=cleantube; KEY_PW=cleantube
+            keytool -genkeypair -keystore "$KEYSTORE" -alias "$ALIAS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass cleantube -keypass cleantube \
-              -dname "CN=CleanTube, OU=Dev, O=CleanTube, L=Giessen, ST=HE, C=DE"
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=cleantube" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=cleantube" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=cleantube" >> "$GITHUB_ENV"
+              -storepass "$STORE_PW" -keypass "$KEY_PW" -dname "CN=CleanTube"
+            FIXED=false
           fi
+          echo "::add-mask::$STORE_PW"
+          echo "::add-mask::$KEY_PW"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE"
+            echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PW"
+            echo "ANDROID_KEY_ALIAS=$ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PW"
+            echo "FIXED_KEY=$FIXED"
+          } >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest
 
       - name: Build Release APK
         run: gradle assembleRelease --stacktrace
@@ -86,12 +112,24 @@ jobs:
           name: CleanTube-APK
           path: ${{ env.APK_OUT }}
 
+      - name: Write Release Notes
+        run: |
+          if [ "$FIXED_KEY" = "true" ]; then
+            echo "Mit dem festen Schlüssel signiert: lässt sich als Update über eine Version installieren, die denselben Schlüssel hat." > release-notes.md
+          else
+            {
+              echo "**Hinweis:** Diese APK ist mit einem Wegwerf-Schlüssel signiert. Sie lässt sich nicht über eine vorhandene Installation installieren."
+              echo "Vor dem Deinstallieren in der App unter Optionen → Backup eine Sicherung exportieren. Dauerhafte Lösung: siehe README, Abschnitt „Signierung“."
+            } > release-notes.md
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: CleanTube ${{ env.RELEASE_TAG }}
           files: ${{ env.APK_OUT }}
+          body_path: release-notes.md
           generate_release_notes: true
           make_latest: true
           fail_on_unmatched_files: true

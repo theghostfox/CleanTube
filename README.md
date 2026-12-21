@@ -1,37 +1,66 @@
 # CleanTube (Android)
 
-Nativer YouTube-Client für Android (Kotlin, Jetpack Compose, Media3/ExoPlayer, `NewPipeExtractor`) mit optionalem YouTube-Cookie/InnerTube-Login und allen Features aus **YouTube All-in-One Clean & Tweaks v2.2.1**.
+Nativer YouTube-Client für Android (Kotlin, Jetpack Compose, Media3/ExoPlayer, `NewPipeExtractor`). Funktioniert komplett anonym oder mit optionalem YouTube-Login.
 
-## Enthaltene Features
+## Funktionen
 
-- **Optionaler YouTube-Login:** Funktioniert komplett anonym oder per WebView-Login (`SAPISIDHASH` InnerTube) für personalisierte Startseite & Abo-Box.
-- **Wunsch-Kanäle (Infusion):** Ungeschaute Videos deiner Lieblingskanäle ganz oben, Neueste-zuerst oder Round-Robin, Auto-Markieren nach X Sekunden, „✓ Geschaut“ + „↩ Rückgängig“, „+ Startseite“-Button auf Videoseiten.
-- **Shorts & Ablenkung raus:** Keine Shorts, keine Ads, kein Shopping/Merch, kein „+ Erstellen“, keine Sprachsuche; eingehende `/shorts/`-Links konfigurierbar (Startseite oder normaler Player).
-- **Startseiten-Limit:** Stoppt Infinite Scroll nach der eingestellten Video-Anzahl.
-- **Player-Tweaks:** Original-Audiospur erzwingen (Anti KI-Synchro), Standard-Auflösung (4K/1440p/1080p/720p), echte Restzeit & End-Uhrzeit inkl. Playback-Speed, Hintergrundwiedergabe (`MediaSessionService`) & Picture-in-Picture (PiP).
-- **SponsorBlock-Lite:** Farbige Segment-Balken in der Seekbar, Auto-Skip für alle 7 Kategorien + „Zurück“-Snackbar.
-- **Return YouTube Dislike:** Zeigt die extrapolierte Dislike-Zahl am Dislike-Button.
-- **Exaktes Upload-Datum:** Überall `TT.MM.JJJJ` statt relativer Angaben.
-- **1-Klick-Transkript für KI:** Sauber formatiertes Markdown mit optionalen `[MM:SS]`-Zeitstempeln direkt in die Zwischenablage.
-- **Kommentare rechts im Querformat:** Scrollbare Seitenleiste neben dem Video.
-- **Lokale Blacklist:** Kanäle & Titel-Schlagwörter ausblenden + Schnell-Block-Button auf Karten.
-- **1:1 Backup-Kompatibilität:** Export & Import im identischen `yt-aio-backup-*.json`-Format wie das Desktop-Userscript.
+**Startseite**
+- „Weiterschauen“ ab der letzten Stelle
+- Wunsch-Kanäle ganz oben: ungesehene Videos, neueste zuerst oder Kanäle abwechselnd
+- Kompakte Listen (abschaltbar), alle Aktionen im ⋮-Menü oder per langem Druck
+- Obergrenze gegen endloses Scrollen
 
-## GitHub-Veröffentlichung & automatischer APK-Release
+**Bibliothek** – liegt nur auf dem Gerät
+- Verlauf mit Suche, „Später ansehen“ und Playlists
+
+**Suche & Kanäle**
+- Suchvorschläge, Suchverlauf, Nachladen beim Scrollen
+- Kanalseiten mit Videos und Livestreams
+- Abos ohne Konto
+
+**Player**
+- Kapitel in der Zeitleiste und als Liste
+- Warteschlange, Autoplay (standardmäßig aus)
+- Nur-Audio-Modus, Sleep-Timer, Hintergrundwiedergabe, Bild-in-Bild
+- Original-Tonspur erzwingen (gegen KI-Synchro), Standard-Auflösung bis 4K
+- Restzeit und End-Uhrzeit passend zum Tempo
+- SponsorBlock mit farbigen Abschnitten und „Zurück“
+- Kommentare im Querformat neben dem Video
+
+**Ruhe & Kontrolle**
+- Keine Shorts, keine Werbung; Kanäle und Titelwörter ausblenden
+- Dislike-Zahlen (Return YouTube Dislike)
+- Exaktes Upload-Datum statt „vor 3 Wochen“
+- Transkript mit einem Tipp als Markdown in die Zwischenablage
+- Backup im selben `yt-aio-backup-*.json`-Format wie das Desktop-Userscript, zusätzlich mit der Bibliothek
+
+## Bauen
+
+Jeder Push auf `main` führt die Tests aus, baut die APK und veröffentlicht sie als Release `v<versionName>` (aus `app/build.gradle.kts`).
+
+Lokal (JDK 17, Android SDK 35, Gradle 8.11):
 
 ```bash
-cd CleanTube
-git init -b main
-git add .
-git commit -m "Initial release: CleanTube v1.0.0"
-
-gh repo create CleanTube --private --source=. --remote=origin --push
-
-git tag v1.0.0
-git push origin v1.0.0
-
-gh run watch
-gh release download v1.0.0 --pattern "*.apk"
+gradle testDebugUnitTest assembleDebug
 ```
 
-Optional für konsistente App-Updates über Releases hinweg: Hinterlege in den Repository-Secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` und `KEY_PASSWORD`. Ohne Secrets generiert GitHub Actions automatisch einen Signier-Key für den Build.
+## Signierung
+
+Android installiert ein Update nur dann über die vorhandene App, wenn beide mit demselben Schlüssel signiert sind. Dafür braucht das Repository einmalig einen festen Schlüssel in **Settings → Secrets and variables → Actions**:
+
+| Secret | Inhalt |
+| --- | --- |
+| `KEYSTORE_BASE64` | Keystore-Datei, Base64-kodiert |
+| `KEYSTORE_PASSWORD` | Passwort des Keystores |
+| `KEY_ALIAS` | Name des Schlüssels |
+| `KEY_PASSWORD` | Passwort des Schlüssels |
+
+Die Namen mit `ANDROID_` davor funktionieren ebenfalls. Fehlen die Secrets, entsteht trotzdem eine APK, aber jedes Mal mit einem neuen Wegwerf-Schlüssel; Workflow und Release weisen darauf hin.
+
+Umstieg auf den festen Schlüssel:
+
+1. In der installierten App ein Backup exportieren.
+2. Secrets hinterlegen und den Workflow neu starten (**Actions → Build CleanTube APK → Run workflow**).
+3. Alte App deinstallieren, neue APK installieren, Backup importieren.
+
+Danach lassen sich neue Versionen einfach darüber installieren. Den Keystore gut aufbewahren: Geht er verloren, ist wieder eine Neuinstallation nötig.
